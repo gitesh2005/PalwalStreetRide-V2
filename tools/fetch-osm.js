@@ -4,16 +4,17 @@
  * Usage:
  *   1) Fill in CENTER_LAT and CENTER_LON below (or pass --lat=... --lon=...).
  *   2) Run: node tools/fetch-osm.js
- *   3) Set MAP_SOURCE.mode = 'osm' (or ?map=osm) in index.html.
+ *   3) Set MAP_SOURCE.mode = 'osm' (or ?map=osm) in src/config.js.
  *
  * Map data (c) OpenStreetMap contributors (ODbL).
  */
 
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const https = require('node:https');
+import fs from 'node:fs';
+import path from 'node:path';
+import https from 'node:https';
+import { fileURLToPath } from 'node:url';
 
 // ======================== USER CONFIG ========================
 const CENTER_LAT = null; // <FILL IN> e.g. 28.1487
@@ -21,7 +22,7 @@ const CENTER_LON = null; // <FILL IN> e.g. 77.3320
 const RADIUS_M = 400;    // Circle radius in metres around centre
 // =============================================================
 
-const OUTPUT_PATH = path.join(__dirname, '..', 'data', 'colony.json');
+const OUTPUT_PATH = fileURLToPath(new URL('../public/data/colony.json', import.meta.url));
 const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 const USER_AGENT = 'PalwalStreetRide-MapFetcher/1.0 (+https://github.com/gitesh2005/palwal-street-ride)';
 

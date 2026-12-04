@@ -1,3 +1,7 @@
 verification/
+node_modules/
+dist/
 /music/*
 !/music/README.txt
+/public/music/*
+!/public/music/README.txt
