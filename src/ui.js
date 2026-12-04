@@ -93,6 +93,12 @@ function closeHelp(){
  byId('helpText').hidden=true;if(gameState.helpReturn==='pause')dialog('pause');else resume();
 }
 function setupRideControls(){
+ const raceMenu=byId('raceMenu');
+ document.addEventListener('click',event=>{if(raceMenu.open&&!raceMenu.contains(event.target))raceMenu.open=false;});
+ document.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||!raceMenu.open||!raceMenu.contains(document.activeElement))return;
+  event.preventDefault();event.stopPropagation();raceMenu.open=false;raceMenu.firstElementChild.focus();
+ },true);
  byId('viewMode').hidden=!FEATURES.cameraModes;
  byId('photoButton').hidden=!FEATURES.photoMode;
  byId('radioBtn').hidden=!FEATURES.radio;
@@ -675,7 +681,7 @@ const settingFields=[
  ['tiltSteering','Tilt steering','checkbox'],['haptics','Haptics','checkbox'],
  ['master','Master volume','range',0,1],['engine','Engine volume','range',0,1],
  ['effects','Effects volume','range',0,1],['radioVolume','Radio volume','range',0,1],
- ['engineMode','Engine sound',[['synth','Synth'],['samples','Samples']]],
+ ['engineMode','Engine sound',[['synth',FEATURES.supraEngineAudio?'Default':'Synth'],['samples','Samples']]],
  ['tilt','Tilt sensitivity','range',SETTINGS.tiltMin,SETTINGS.tiltMax],['invert','Invert tilt','checkbox'],
  ['quality','Quality',[['','Auto'],...(FEATURES.phoneQuality?['Phone']:[]),'Low','Medium','High']],['autoQuality','Adaptive quality','checkbox'],['shake','Camera shake','checkbox'],['mapHeading','Heading-up minimap','checkbox'],
  ['mapSource','Map source',[['procedural','Procedural (Default)'],['osm','OpenStreetMap (colony.json)']]],

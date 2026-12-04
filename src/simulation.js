@@ -21,8 +21,8 @@ import {
  monitorFps, paintFrame, physicsStep, samplePerf,
 } from './perf.js';
 import {
- endReplay, renderReplay, replayCapacity, replayCount, replayRing, replayTake, replayWidth,
- replayWrite, requestReplay, resetReplay, sampleReplay,
+ endReplay, hasReplayHighlight, replayCapacity, replayCount, replayRing, replayTake, replayWidth,
+ replayWrite, requestReplay, resetReplay, sampleReplay, startReplay,
 } from './replay.js';
 import {
  moveWalker, playerX, playerYaw, playerZ, poseRider, quality, setWalkVisuals,
@@ -32,7 +32,7 @@ import {
  restoreVehicleFuel, saveFinish, saveGarage, saveProgress, unlockAchievement,
 } from './save.js';
 import {
- advanceTutorial, dialog, logDebugError, player, renderTutorial, showToast, tutorialIndex,
+ advanceTutorial, dialog, logDebugError, player, showToast, tutorialIndex,
  updateHud, updateMinimap,
 } from './ui.js';
 import {
@@ -261,7 +261,7 @@ function findJumpAtStart(x,z){
  return null;
 }
 function triggerJumpSlowReplay(){
- if(isTwoPlayer()||!FEATURES.instantReplay||!FEATURES.uniqueJumps||gameState.mode!=='ride'||gameState.walking)return;
+ if(isTwoPlayer()||!FEATURES.instantReplay||!FEATURES.uniqueJumps||gameState.mode!=='ride'||gameState.walking||hasReplayHighlight())return;
  const want=Math.min(replayCount,Math.ceil(3.0/REPLAY.interval));
  if(want<4)return;
  gameState.takeCount=want;
@@ -270,17 +270,14 @@ function triggerJumpSlowReplay(){
   const from=((first+i)%replayCapacity)*replayWidth;
   for(let j=0;j<replayWidth;j++)replayTake[i*replayWidth+j]=replayRing[from+j];
  }
- gameState.mode='replay';document.body.classList.add('is-replaying');renderTutorial();clearInput();updateEngine();gameState.replayPosition=0;
- byId('replayOffer').hidden=true;byId('replayControls').hidden=false;
- byId('saveReplay').hidden=!FEATURES.clipRecording;
- gameState.jumpReplayAutoTimer=SAVE_CONFIG.jumpReplaySeconds;
- renderReplay(0);
+ startReplay();
+ if(gameState.mode==='replay')gameState.jumpReplayAutoTimer=SAVE_CONFIG.jumpReplaySeconds;
 }
-function launchFor(s,vy,inp){
+function launchFor(s,vy,inp,fromRamp=false){
  if(s===p1)gameState.slowUsed=false;
  bankDrift(s);s.stunt.slipAngle=0;
  s.stunt.air=true;s.stunt.vy=vy;s.stunt.ramp=null;started=true;
- s.jumpTrack={startX:s.x,startZ:s.z,jumpSpec:findJumpAtStart(s.x,s.z)};
+ s.jumpTrack={startX:s.x,startZ:s.z,jumpSpec:findJumpAtStart(s.x,s.z),fromRamp};
  // Holding gas into a ramp keeps the ride neutral until a fresh flip input.
  s.stunt.gasLatch=inp.gas;s.stunt.brakeLatch=inp.brake;
 }
@@ -336,6 +333,10 @@ function steppedAirFor(s,inp,dt,slot=1){
  if(s===p1&&-s.stunt.vy>=TOUCH.hardLandingSpeed)vibrateGame('hardLanding');
  s.heading=angle;s.stunt.air=false;s.stunt.height=floor;s.stunt.ramp=r;s.stunt.vy=0;
  s.stunt.pitch=s.stunt.roll=s.stunt.yaw=0;s.stunt.shake=cfg.shakeSeconds;effect('landing');bankTrickFor(s);sendPhoneEvent('landing',slot);
+ if(s===p1&&FEATURES.replayHighlights&&s.jumpTrack?.fromRamp){
+  const distance=Math.hypot(s.x-s.jumpTrack.startX,s.z-s.jumpTrack.startZ);
+  if(distance>=REPLAY.minJumpDistance)requestReplay(REPLAY.highlightTail,distance/REPLAY.minJumpDistance);
+ }
  if(s===p1&&FEATURES.uniqueJumps&&s.jumpTrack){
   const jumpDist=Math.hypot(s.x-s.jumpTrack.startX,s.z-s.jumpTrack.startZ);
   if(FEATURES.activities&&activeActivity?.kind==='longJump'){
@@ -364,7 +365,7 @@ function groundStuntFor(s,inp,dt,fromX,fromZ){
  if(r?.park&&previous===r&&rampDistance(r,fromX,fromZ)<r.length&&rampDistance(r,s.x,s.z)>=r.length&&Math.abs(rampSide(r,s.x,s.z))<=r.width/2){
   const forward=-Math.cos(s.heading+r.yaw)*s.velocity*r.direction;
   if(forward>=cfg.minRampSpeed){
-   s.stunt.height=r.rise;launchFor(s,forward*Math.sin(radians(r.angle)),inp);return;
+   s.stunt.height=r.rise;launchFor(s,forward*Math.sin(radians(r.angle)),inp,true);return;
   }
  }
  if(r&&!r.park&&!previous&&height>.35&&s.stunt.height+.35<height){
@@ -377,7 +378,7 @@ function groundStuntFor(s,inp,dt,fromX,fromZ){
   const overLip=rampDistance(previous,s.x,s.z)>=previous.length;
   if(overLip&&forward>=cfg.minRampSpeed){
    s.stunt.height=rampHeight(previous,previous.length);
-   launchFor(s,forward*Math.sin(radians(previous.angle)),inp);return;
+   launchFor(s,forward*Math.sin(radians(previous.angle)),inp,true);return;
   }
   if(s.stunt.height>height+.05){launchFor(s,0,inp);return;}
  }
@@ -501,7 +502,8 @@ function applySoftBoundary(s,dt,isP1){
  }
  if(isP1){gameState.edgeFactor=t;gameState.turnBackTimer=.3;}
 }
-function bankDrift(s=p1){const st=s.stunt;st.driftBank=(st.driftBank||0)+Math.floor(st.driftPoints||0);
+function bankDrift(s=p1){const st=s.stunt,points=Math.floor(st.driftPoints||0);st.driftBank=(st.driftBank||0)+points;
+ if(s===p1&&FEATURES.replayHighlights&&points>=REPLAY.minDriftPoints)requestReplay(REPLAY.highlightTail,points/REPLAY.minDriftPoints);
  st.driftPoints=0;st.sliding=false;st.slide=0;
  if(s===p1){driftActive=false;gameState.driftSlip=driftPending=0;driftBank=st.driftBank;}
 }

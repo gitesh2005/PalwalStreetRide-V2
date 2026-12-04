@@ -94,6 +94,7 @@ function updateAudioMix(){
  if(!engine)return;
  const now=engine.context.currentTime;
  audioTarget(engine.master.gain,muted?0:AUDIO_MIX.masterGain*settings.master,now);
+ if(engine.captureGain)audioTarget(engine.captureGain.gain,muted?0:AUDIO_MIX.masterGain*settings.master,now);
  audioTarget(engine.engines.gain,settings.bikeMuted?0:AUDIO_MIX.engineGain*settings.engine,now);
  audioTarget(engine.effects.gain,settings.bikeMuted?0:AUDIO_MIX.effectsGain*settings.effects,now);
  updateRadio(now);
@@ -426,6 +427,26 @@ function makePulseBuffers(context){
  for(let i=0;i<frames;i++)samples[i]-=dc/frames;
  return {pulse,envelope};
 }
+function bikeExhaustPulse(phase,spec){
+ if(phase<0||phase>=spec.length)return 0;
+ const tail=1-phase/spec.length,attack=Math.min(phase/spec.attack,1);
+ const body=Math.sin(2*Math.PI*spec.bodyCycles*phase)*spec.bodyGain;
+ const edge=Math.sin(2*Math.PI*spec.edgeCycles*phase)*spec.edgeGain;
+ return (body+edge)*attack*tail*tail;
+}
+function makeBikePulseBuffer(context){
+ const spec=AUDIO_MIX.engine.bike.pulse;
+ const frames=Math.ceil(context.sampleRate*AUDIO_MIX.pulse.period*2);
+ const buffer=context.createBuffer(1,frames,context.sampleRate),samples=buffer.getChannelData(0);
+ let dc=0;
+ for(let i=0;i<frames;i++){
+  const phase=i/frames;
+  samples[i]=bikeExhaustPulse(phase,spec)+spec.secondGain*bikeExhaustPulse(phase-spec.spacing,spec);
+  dc+=samples[i];
+ }
+ for(let i=0;i<frames;i++)samples[i]-=dc/frames;
+ return buffer;
+}
 function makeShaper(context){
  const p=AUDIO_MIX.pulse,curve=new Float32Array(p.shaperSize);
  for(let i=0;i<curve.length;i++)curve[i]=Math.tanh(p.drive*(2*i/(curve.length-1)-1))/Math.tanh(p.drive);
@@ -440,27 +461,25 @@ function riderAudioOutput(context,output){
 function attachHarmonic(context,rider,index){
  const spec=AUDIO_MIX.engine.harmonics[index],gain=makeGain(context);
  gain.connect(rider.pulseGate);
- return {gain:gain.gain,node:gain,osc:makeOscillator(context,spec.type,1,gain),spec};
+ return {gain:gain.gain,osc:makeOscillator(context,spec.type,1,gain),spec};
 }
 function makeRiderAudio(context,engines,effects,noise,buffers){
- const profile=AUDIO_MIX.engine,fx=AUDIO_MIX.noise,p=AUDIO_MIX.pulse;
+ const profile=AUDIO_MIX.engine,fx=AUDIO_MIX.noise,p=AUDIO_MIX.pulse,boost=AUDIO_MIX.boost;
  const motor=riderAudioOutput(context,engines),road=riderAudioOutput(context,effects);
- const synth=makeGain(context,1),thump=makeGain(context),pulseGate=makeGain(context);
+ const synth=makeGain(context,1),thump=makeGain(context),bikeThump=makeGain(context),pulseGate=makeGain(context);
  const grit=makeShaper(context),filter=makeFilter(context,'lowpass',600),exhaust=makeFilter(context,'bandpass',180,p.resonanceQ);
  const exhaustGain=makeGain(context,profile.brakingGain),pulse=loopBuffer(context,buffers.pulse,thump);
+ const bikePulse=loopBuffer(context,buffers.bike,bikeThump);
  const gate=loopBuffer(context,buffers.envelope,pulseGate.gain);
- thump.connect(grit);pulseGate.connect(grit);grit.connect(filter);filter.connect(synth);
+ thump.connect(grit);bikeThump.connect(grit);pulseGate.connect(grit);grit.connect(filter);filter.connect(synth);
  filter.connect(exhaust);exhaust.connect(exhaustGain);exhaustGain.connect(synth);synth.connect(motor.gain);
  const wind=makeNoiseBed(context,noise,road.gain,'lowpass',fx.windHz);
  const skid=makeNoiseBed(context,noise,road.gain,'bandpass',fx.skidHz,fx.skidQ);
  const wet=makeNoiseBed(context,noise,road.gain,'highpass',fx.wetHz);
- const nitro=makeNoiseBed(context,noise,road.gain,'highpass',fx.boostHz);
- const flutter=makeGain(context);
- flutter.connect(nitro.filter.frequency);
- const flutterOsc=makeOscillator(context,'triangle',fx.flutterHz,flutter);
+ const nitro=makeNoiseBed(context,noise,road.gain,'bandpass',boost.startHz,boost.filterQ);
  const pop=makeEffectVoice(context,noise,road.gain,AUDIO_MIX.voices.pop);
- const rider={motor,road,synth,thump:thump.gain,pulseGate,pulse,gate,filter,exhaust,exhaustGain:exhaustGain.gain,
-  wind,skid,wet,nitro,flutter:flutter.gain,flutterOsc,pop,rpm:BIKES.Commuter.sound.idle,gear:0,
+ const rider={motor,road,synth,thump:thump.gain,bikeThump:bikeThump.gain,pulseGate,pulse,bikePulse,gate,filter,exhaust,exhaustGain:exhaustGain.gain,
+  wind,skid,wet,nitro,pop,rpm:BIKES.Commuter.sound.idle,gear:0,
   shiftUntil:0,nextPop:0,wasOnGas:false,active:0,riding:false,high:null,samples:null};
  rider.low=attachHarmonic(context,rider,0);
  rider.high=attachHarmonic(context,rider,1);
@@ -469,24 +488,33 @@ function makeRiderAudio(context,engines,effects,noise,buffers){
 function makeHorn(context,output){
  const spec=AUDIO_MIX.horn,gain=makeGain(context),filter=makeFilter(context,'lowpass',spec.filter,1.25);
  gain.connect(filter);filter.connect(output);
- for(const tone of spec.tones)makeOscillator(context,spec.shape,tone,gain);
- return {gain:gain.gain,until:0};
+ const osc=makeOscillator(context,spec.shape,spec.notes[0],gain);
+ return {gain:gain.gain,pitch:osc.frequency,until:0};
 }
 function playHorn(now,slot){
  duckRadio(now);
- const h=AUDIO_MIX.horn,voice=engine.horns[slot-1],g=voice.gain,floor=AUDIO_MIX.envelopeFloor;
  if(playSampleHorn(slot))return;
- playSynthHorn(now,voice,g,floor,h);
+ const voice=engine.horns[slot-1];
+ if(!voice.recording){playSynthHorn(now,voice);return;}
+ const source=engine.context.createBufferSource();
+ source.buffer=voice.recording;
+ source.connect(voice.recordingGain);
+ source.onended=()=>source.disconnect();
+ source.start(now);
+ voice.until=now+voice.recording.duration;
 }
-function playSynthHorn(now,voice,g=voice.gain,floor=AUDIO_MIX.envelopeFloor,h=AUDIO_MIX.horn){
+function playSynthHorn(now,voice){
+ const h=AUDIO_MIX.horn,g=voice.gain,floor=AUDIO_MIX.envelopeFloor;
  g.cancelScheduledValues(now);
- for(let i=0;i<2;i++){
+ voice.pitch.cancelScheduledValues(now);
+ for(let i=0;i<h.notes.length;i++){
   const start=now+i*(h.width+h.gap),end=start+h.width;
+  voice.pitch.setValueAtTime(h.notes[i],start);
   g.setValueAtTime(floor,start);g.exponentialRampToValueAtTime(h.gain,start+h.attack);
   g.setValueAtTime(h.gain,end-h.release);g.exponentialRampToValueAtTime(floor,end);
   g.setValueAtTime(0,end+.001);
+  voice.until=end;
  }
- voice.until=now+2*h.width+h.gap;
 }
 function acceptAudioGesture(event){
  if(!event.isTrusted||(event.type==='pointerdown'&&event.pointerType==='touch'))return;
@@ -505,6 +533,7 @@ function unlockEngine(){
   const b=context.createBuffer(1,Math.ceil(AUDIO_MIX.noise.seconds*context.sampleRate),context.sampleRate),data=b.getChannelData(0);
   for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
   const noise=loopBuffer(context,b),buffers=makePulseBuffers(context);
+  buffers.bike=makeBikePulseBuffer(context);
   const riders=[makeRiderAudio(context,engines,effects,noise,buffers),makeRiderAudio(context,engines,effects,noise,buffers)];
   const voices={};
   for(const [id,spec] of Object.entries(AUDIO_MIX.voices))if(id!=='pop')voices[id]=makeEffectVoice(context,noise,effects,spec);
@@ -523,13 +552,27 @@ function unlockEngine(){
   engine.resuming=engine.context.resume().catch(()=>{}).finally(()=>{engine.resuming=null;});
  }
 }
-function riderHarmonic(harmonic,rate,rev,load,profile,exhaust,now){
+function riderHarmonic(harmonic,enabled,rate,rev,load,profile,exhaust,now){
  if(!harmonic)return;
- audioTarget(harmonic.osc.frequency,rate*harmonic.spec.octave,now);
- audioTarget(harmonic.gain,harmonic.spec.gain*profile.harmonics*mix(AUDIO_MIX.engine.harmonicIdle,1,load)*mix(AUDIO_MIX.engine.harmonicLowRev,1,rev)/exhaust.harmonicScale,now);
+ const spec=harmonic.spec;
+ audioTarget(harmonic.osc.frequency,rate*spec.octave,now);
+ audioTarget(harmonic.gain,enabled?spec.gain*profile.harmonics*mix(AUDIO_MIX.engine.harmonicIdle,1,load)*mix(AUDIO_MIX.engine.harmonicLowRev,1,rev)/exhaust.harmonicScale:0,now);
 }
-function riderAudio(r,s,slot,now,elapsedAudio,split,riding){
+function clipAudioTrack(){
+ if(!FEATURES.replayAudio||!engine?.context.createMediaStreamDestination)return null;
+ if(!engine.capture){
+  try{
+   engine.capture=engine.context.createMediaStreamDestination();
+   engine.captureGain=makeGain(engine.context,muted?0:AUDIO_MIX.masterGain*settings.master);
+   engine.engines.connect(engine.captureGain);engine.effects.connect(engine.captureGain);
+   engine.captureGain.connect(engine.capture);
+  }catch{return null;}
+ }
+ return engine.capture.stream.getAudioTracks()[0]||null;
+}
+function riderAudio(r,s,slot,now,elapsedAudio,split,riding,replayInput){
  const vSpec=activeVehicleSpec(s),preset=vSpec.sound||gameState.selectedBike.sound,g=AUDIO_MIX.gear,e=AUDIO_MIX.engine,n=AUDIO_MIX.noise;
+ const bike=vSpec.vehicleClass==='bike',tone=bike?e.bike:e;
  const topSpeedMul=s.vehicleType==='motorcycle'?gameState.selectedBike.speed:vSpec.speed;
  const motorVolScale=vSpec.id==='bicycle'?.18:1;
  if(!riding){
@@ -540,8 +583,8 @@ function riderAudio(r,s,slot,now,elapsedAudio,split,riding){
   r.riding=false;return;
  }
  r.riding=true;
- const input=getPlayerInput(slot),kmh=Math.abs(s.velocity)*3.6;
- const on=riding&&!(slot===1&&gameState.walking)&&!s.stunt.crash&&(slot===1?gameState.p1FinishTime===null:p2.finishTime===null);
+ const input=replayInput||getPlayerInput(slot),kmh=Math.abs(s.velocity)*3.6;
+ const on=!s.stunt.crash&&(Boolean(replayInput)||!(slot===1&&gameState.walking)&&(slot===1?gameState.p1FinishTime===null:p2.finishTime===null));
  const boost=on&&(slot===1?gameState.p1Boosting:gameState.p2Boosting),gas=on&&!input.hand&&(input.gas||boost||input.brake&&s.velocity<=0);
  const revRange=preset.redline-preset.idle,roadRpm=revRange*(kmh/(SPEED_CONFIG.MAX_SPEED*topSpeedMul))*g.resistance;
  let gear=r.gear;
@@ -551,7 +594,7 @@ function riderAudio(r,s,slot,now,elapsedAudio,split,riding){
   else if(gear>0&&roadRpm*g.ratios[gear]<revRange*g.down)gear--;
  }
  if(on&&gear!==r.gear&&kmh>=g.stopKmh){
-  r.shiftUntil=now+g.shiftCut;playEffectVoice(r.pop,now,e.shiftPop);
+  r.shiftUntil=now+g.shiftCut;playEffectVoice(r.pop,now,tone.shiftPop);
  }
  r.gear=gear;
  const load=gas&&now>=r.shiftUntil?1:0;
@@ -573,14 +616,17 @@ function riderAudio(r,s,slot,now,elapsedAudio,split,riding){
  audioTarget(r.road.gain.gain,riding?level:0,now);
  audioTarget(r.pulse.playbackRate,firingRate*r.pulse.buffer.duration,now);
  audioTarget(r.gate.playbackRate,firingRate*r.gate.buffer.duration,now);
- audioTarget(r.thump,preset.body*mix(g.idleLoad,1,Math.max(rev,load)),now);
- audioTarget(r.filter.frequency,preset.filter+e.rpmFilter*rev+load*e.throttleFilter+(ex.filterHz-e.exhaustReferenceHz)*e.exhaustFilterWeight,now);
+ audioTarget(r.bikePulse.playbackRate,firingRate*r.bikePulse.buffer.duration/2,now);
+ const pulseGain=preset.body*mix(g.idleLoad,1,Math.max(rev,load));
+ audioTarget(r.thump,bike?0:pulseGain,now);
+ audioTarget(r.bikeThump,bike?pulseGain*tone.pulseGain:0,now);
+ audioTarget(r.filter.frequency,preset.filter+tone.rpmFilter*rev+load*tone.throttleFilter+(ex.filterHz-e.exhaustReferenceHz)*e.exhaustFilterWeight,now);
  audioTarget(r.exhaust.frequency,preset.resonance+brakeTone*e.brakingFilter+rev*e.exhaustRevHz,now);
  audioTarget(r.exhaustGain,e.brakingGain+brakeTone,now);
- riderHarmonic(r.low,firingRate,rev,load,preset,ex,now);
- riderHarmonic(r.high,firingRate,rev,load,preset,ex,now);
+ riderHarmonic(r.low,!bike,firingRate,rev,load,preset,ex,now);
+ riderHarmonic(r.high,!bike,firingRate,rev,load,preset,ex,now);
  if(on&&now>=r.shiftUntil&&!gas&&rev>e.backfireMinRev&&now>=r.nextPop&&(r.wasOnGas||Math.random()<e.coastPopChance)){
-  playEffectVoice(r.pop,now,e.coastPop);
+  playEffectVoice(r.pop,now,tone.coastPop);
   r.nextPop=now+mix(e.backfireGap[0],e.backfireGap[1],Math.random());
  }
  r.wasOnGas=gas;
@@ -589,12 +635,22 @@ function riderAudio(r,s,slot,now,elapsedAudio,split,riding){
  const slip=aboveSkid?clamp((slipRad-DRIFT.skidThreshold)/(DRIFT.maxAngle-DRIFT.skidThreshold||1),0,1):0;
  const offroadSkid=surfGravel?clamp(speed/24,0,.45):0;
  const skid=on&&!s.stunt.air?Math.max(slip*clamp(speed/n.skidSpeed,0,1),offroadSkid*.45):0,wind=on?clamp(speed/n.windSpeed,0,1):0;
- const wet=on&&!s.stunt.air?(surf.sound==='wet'?clamp(speed/18,0,1):rainAmount*wind):0,tyreSample=updateTyres(r,s,input.hand,on,speed,now),sampled=syncRiderSamples(r,rev,tyreSample?0:skid,now);
+ const wet=on&&!s.stunt.air?(surf.sound==='wet'?clamp(speed/18,0,1):rainAmount*wind):0,tyreSample=updateTyres(r,s,input.hand,on,speed,now),sampled=syncRiderSamples(r,vSpec.id,rev,tyreSample?0:skid,now);
  audioTarget(r.skid.gain.gain,sampled.skid||tyreSample?0:skid*n.skidGain,now,skid>0?AUDIO_MIX.smoothing:DRIFT.soundFade);
  audioTarget(r.wind.gain.gain,wind*wind*n.windGain,now);audioTarget(r.wind.filter.frequency,n.windHz+wind*n.windOpenHz,now);
  audioTarget(r.wet.gain.gain,wet*n.wetGain,now);
- audioTarget(r.nitro.gain.gain,boost?n.boostGain:0,now);audioTarget(r.flutter,boost?n.boostHz*n.flutterGain:0,now);
- r.active=(on?(sampled.engine||3+Number(!!r.high)):0)+Number(skid>0)+Number(wind>0)+Number(wet>0)+Number(boost)*2;
+ const boostTone=AUDIO_MIX.boost;
+ audioTarget(r.nitro.gain.gain,boost?boostTone.airGain:0,now);
+ audioTarget(r.nitro.filter.frequency,boost?boostTone.endHz:boostTone.startHz,now,boostTone.spool);
+ r.active=(on?(sampled.engine||(bike?1:3+Number(!!r.high))):0)+Number(skid>0)+Number(wind>0)+Number(wet>0)+Number(boost);
+}
+function updateReplayAudio(input,dt){
+ if(!FEATURES.replayAudio||engine?.context.state!=='running')return;
+ const now=engine.context.currentTime;
+ riderAudio(engine.riders[0],p1,1,now,Math.min(dt,AUDIO_MIX.release),false,true,input);
+ if(input.horn)playHorn(now,1);
+ if(input.landing)effect('landing');
+ if(input.crash)effect('crash');
 }
 function updateEngine(force=false){
  if(!engine||engine.context.state!=='running'){
@@ -605,7 +661,8 @@ function updateEngine(force=false){
  if(!force&&now<engine.nextUpdate)return;
  engine.nextUpdate=now+1/AUDIO_MIX.fps;
  const dt=clamp(now-engine.lastUpdate,.008,.15);engine.lastUpdate=now;
- riderAudio(engine.riders[0],p1,1,now,dt,split,riding);
+ const replaying=FEATURES.replayAudio&&gameState.mode==='replay'&&gameState.replayPosition<gameState.takeCount-1;
+ if(!replaying)riderAudio(engine.riders[0],p1,1,now,dt,split,riding);
  riderAudio(engine.riders[1],p2,2,now,dt,split,riding&&split);
  const ambient=riding&&FEATURES.ambient;
  audioTarget(engine.ambient.gain.gain,ambient?AUDIO_MIX.ambient.gain:0,now,AUDIO_MIX.release);
@@ -615,7 +672,7 @@ function updateEngine(force=false){
  let voices=Number(ambient)+Number(riding&&rainAmount>.05);
  for(const r of engine.riders)voices+=r.active+Number(now<r.pop.until);
  for(const v of engine.effectList)voices+=Number(now<v.until);
- for(const h of engine.horns)if(now<h.until)voices+=AUDIO_MIX.horn.tones.length;
+ for(const h of engine.horns)if(now<h.until)voices++;
  if(engine.sampleHorn)for(const sample of engine.sampleHorn)if(!sample.paused)voices++;
  engine.voiceCount=muted?0:(settings.bikeMuted?0:voices)+activeRadioVoices();
  updateRadio(now);
@@ -646,7 +703,7 @@ function sampleLoop(context,buffer,output,scale){
  return {gain:gain.gain,source:loopBuffer(context,buffer,gain),scale};
 }
 function prepareSamples(){
- if(!engine||sampleLoad||(!FEATURES.engineSamples&&!FEATURES.tyreSamples))return;
+ if(!engine||sampleLoad)return;
  const {context,riders}=engine,p=AUDIO_MIX.samples;
  const load=async file=>{
   const bytes=await requestAudioFile(file);
@@ -654,15 +711,25 @@ function prepareSamples(){
   try{return await context.decodeAudioData(bytes);}catch{return null;}
  };
  const tyreFiles=FEATURES.tyreSamples?Promise.all(Object.entries(p.tyres).map(async ([key,file])=>[key,await load('sounds/'+file+'.wav')])):[];
- sampleLoad=Promise.all([...[p.idle,p.mid,p.high,p.skid].map(file=>FEATURES.engineSamples?load(file):null),requestAudioFile(p.horn),tyreFiles])
-  .then(([idle,mid,high,skid,horn,tyres])=>{
-   for(const r of riders){
+ const supraFiles=FEATURES.supraEngineAudio?Promise.all(p.supra.files.map(load)):[];
+ sampleLoad=Promise.all([...[p.idle,p.mid,p.high,p.skid].map(file=>FEATURES.engineSamples?load(file):null),requestAudioFile(p.horn),tyreFiles,
+  supraFiles,FEATURES.horn?load(p.recordedHorn):null,FEATURES.tyreSamples?load(p.driftTyre):null,FEATURES.bulletEngineAudio?load(p.bullet.file):null])
+  .then(([idle,mid,high,skid,horn,tyres,supra,recordedHorn,driftTyre,bullet])=>{
+   for(const [i,r] of riders.entries()){
     if(FEATURES.tyreSamples){
      const buffers=Object.fromEntries(tyres),filter=makeFilter(context,'lowpass',p.filterHz[0]);
      filter.connect(r.road.gain);r.tyres={buffers,filter,loops:{},shots:new Set(),active:false,hand:false};
+     buffers.dry??=driftTyre;
      for(const key of ['dry','wet','gravel'])if(buffers[key])r.tyres.loops[key]=sampleLoop(context,buffers[key],filter,p.skidGain);
     }
+    if(recordedHorn){
+     const voice=engine.horns[i];
+     voice.recording=recordedHorn;voice.recordingGain=makeGain(context,p.hornGain);
+     voice.recordingGain.connect(r.road.gain);
+    }
     r.samples={engine:idle&&mid&&high?[idle,mid,high].map(b=>sampleLoop(context,b,r.motor.gain,p.engineGain)):null,
+     supra:supra.length&&supra.every(Boolean)?supra.map(b=>sampleLoop(context,b,r.motor.gain,p.supra.gain)):null,
+     bullet:sampleLoop(context,bullet,r.motor.gain,p.bullet.gain),
      skid:sampleLoop(context,skid,r.road.gain,p.skidGain),state:{engine:0,skid:false}};
    }
    if(horn){
@@ -680,23 +747,34 @@ function makeHornSamples(bytes,context,riders,level){
   return element;
  });
 }
-function syncRiderSamples(r,rev,skid,now){
+function syncEngineLoops(loops,enabled,rev,rpm,now,recorded){
+ if(!loops)return 0;
+ const p=recorded?AUDIO_MIX.samples.supra:AUDIO_MIX.samples,profile=gameState.selectedBike.sound;
+ const [idle,mid,high]=p.anchors;
+ const first=1-clamp((rev-idle)/(mid-idle),0,1),last=clamp((rev-mid)/(high-mid),0,1);
+ const sourceRate=recorded?mix(p.revHz[0],p.revHz[1],rev):rpm;
+ let count=0;
+ for(let i=0;i<loops.length;i++){
+  const loop=loops[i],weight=i===0?first:i===1?1-first-last:last;
+  const anchor=recorded?p.sampleHz[i]:mix(profile.idle,profile.redline,p.anchors[i]);
+  audioTarget(loop.source.playbackRate,clamp(sourceRate/anchor,p.pitch[0],p.pitch[1]),now);
+  audioTarget(loop.gain,enabled?Math.sqrt(Math.max(0,weight))*loop.scale:0,now);
+  if(enabled&&weight>0)count++;
+ }
+ return count;
+}
+function syncRiderSamples(r,vehicle,rev,skid,now){
  const samples=r.samples;
  if(!samples)return noAudioSamples;
  const enabled=settings.engineMode==='samples',useEngine=enabled&&!!samples.engine,useSkid=enabled&&!!samples.skid;
- const p=AUDIO_MIX.samples,profile=gameState.selectedBike.sound;
- audioTarget(r.synth.gain,useEngine?0:1,now);
- let count=0;
- if(samples.engine){
-  const [idle,mid,high]=p.anchors;
-  const first=1-clamp((rev-idle)/(mid-idle),0,1),last=clamp((rev-mid)/(high-mid),0,1);
-  for(let i=0;i<samples.engine.length;i++){
-   const loop=samples.engine[i],weight=i===0?first:i===1?1-first-last:last;
-   const anchor=mix(profile.idle,profile.redline,p.anchors[i]);
-   audioTarget(loop.source.playbackRate,clamp(r.rpm/anchor,p.pitch[0],p.pitch[1]),now);
-   audioTarget(loop.gain,useEngine?Math.sqrt(Math.max(0,weight))*loop.scale:0,now);
-   if(useEngine&&weight>0)count++;
-  }
+ const useSupra=vehicle==='car'&&!useEngine&&!!samples.supra;
+ const useBullet=vehicle==='motorcycle'&&!useEngine&&!!samples.bullet;
+ audioTarget(r.synth.gain,useEngine||useSupra||useBullet?0:1,now);
+ const count=syncEngineLoops(samples.engine,useEngine,rev,r.rpm,now,false)+syncEngineLoops(samples.supra,useSupra,rev,r.rpm,now,true)+Number(useBullet);
+ if(samples.bullet){
+  const pitch=AUDIO_MIX.samples.bullet.pitch;
+  audioTarget(samples.bullet.source.playbackRate,mix(pitch[0],pitch[1],rev),now);
+  audioTarget(samples.bullet.gain,useBullet?samples.bullet.scale:0,now);
  }
  if(samples.skid)audioTarget(samples.skid.gain,useSkid?skid*samples.skid.scale:0,now);
  samples.state.engine=count;samples.state.skid=useSkid;return samples.state;
@@ -740,9 +818,9 @@ function setupAudioGesture(){
  for(const type of ['pointerdown','touchend','click','keydown'])window.addEventListener(type,acceptAudioGesture,true);
 }
 export {
- applyExhaustProfile, closeRadioPanel, cycleRadio, effect, engine, lastHornAt, playHorn,
+ applyExhaustProfile, clipAudioTrack, closeRadioPanel, cycleRadio, effect, engine, lastHornAt, playHorn,
  prepareSamples, requestAudioFile, setRadioPower, setupAudio, setupAudioGesture,
  setupRadioAndEngine, soundHorn, stationState, stopRadioTrack, 
  syncBikeSound, syncRadioUI, toggleMute, toggleRadioPanel, unlockEngine, updateAudioMix,
- updateEngine,
+ updateEngine, updateReplayAudio,
 };

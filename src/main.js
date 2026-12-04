@@ -12,8 +12,8 @@ import {
  bindControls, setupGamepad, setupPhotoInput,
 } from './input.js';
 import {
- buildOtherRiders, ensurePhonePeer, joinOnlineRoom, joinRaceRoom, setRaceName,
- setupMultiplayer, setupNetworkPanels, setupPhoneSlots, setupRaceNames, syncRaceNames,
+ buildOtherRiders, ensurePhonePeer, joinRaceRoom, setRaceName,
+ openOnlineInvite, setupMultiplayer, setupNetworkPanels, setupPhoneSlots, setupRaceNames, syncRaceNames,
  updatePhoneHud,
 } from './multiplayer.js';
 import {
@@ -67,6 +67,7 @@ function initGameWorld(){
  try{reset();}catch(error){logDebugError('reset',error);}
  resize();
  try{setupRide();}catch(error){logDebugError('setupRide',error);}
+ openOnlineInvite();
 }
 function startGame(){
  // Initialize in the same order as the original game scripts.
@@ -153,8 +154,6 @@ function startGame(){
  {
   const joinParam=(new URLSearchParams(location.search).get('join')||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,4);
   if(FEATURES.race&&joinParam.length===4){byId('raceJoinInput').value=joinParam;joinRaceRoom(joinParam);}
-  const roomParam=(new URLSearchParams(location.search).get('room')||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,4);
-  if(FEATURES.onlineFreeRoam&&roomParam.length===4&&byId('onlineJoinInput')){byId('onlineJoinInput').value=roomParam;joinOnlineRoom(roomParam);}
  }
  setupFrameTiming();
  setupBatteryLimit();

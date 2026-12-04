@@ -5,6 +5,8 @@ import { defineConfig } from 'vite';
 import { APP_FEATURES } from './src/app-features.js';
 
 const installFiles = ['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/og-image.png'];
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const commit = process.env.COMMIT_REF?.slice(0, 12);
 
 const installableBuild = {
   name: 'palwal-installable-build',
@@ -40,6 +42,7 @@ const installableBuild = {
 };
 
 export default defineConfig({
+  define: { __GAME_VERSION__: JSON.stringify(`${version}-online2${commit ? `+${commit}` : ''}`) },
   plugins: [installableBuild],
   build: {
     target: 'es2020',

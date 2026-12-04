@@ -5,7 +5,7 @@ import {
  resetToRoad,
 } from './collision.js';
 import {
- EXTRAS, FEATURES, ONLINE_ROAM, PERSONAL, PHONE_CONTROLLER, RACE, SETTINGS, VEHICLES, WORLD, settings,
+ DRIFT, EXTRAS, FEATURES, ONLINE_ROAM, PERSONAL, PHONE_CONTROLLER, RACE, SETTINGS, VEHICLES, WALK, WORLD, settings,
  settingsLoad, settingsSave, tr,
 } from './config.js';
 import {
@@ -34,12 +34,16 @@ import {
 import { gameState } from './state.js';
 import { vibrateGame } from './touch.js';
 import { phonePointer } from './phone.js';
-import { playerX, playerYaw, playerZ } from './rider.js';
+import { playerX, playerYaw, playerZ, poseRider, poseWalker } from './rider.js';
+import {
+ gameVersion, onlineError, onlineNetwork, onlinePeerOptions, sampleOnlineLink,
+ setupOnlineDebug, trackOnlineLink, untrackOnlineLink,
+} from './online-network.js';
 
 let
  ghost, opponentActor, phoneSlots, raceNames, phonePeer, phoneConn, roomCode, lastTelemetryAt,
  phonePeerState, lastRenderedQrUrl, laptopIp, raceCode, racePeer, raceConn, lastRaceSend,
- onlineCode, onlinePeer, onlineHostConn, lastOnlineSend, onlineIdSeq;
+ onlineCode, onlinePeer, onlineHostConn, lastOnlineSend;
 
 function buildOtherRiders(){
  const baseMotoParts=bike.filter(p=>!p.variant&&(!p.vehicleBody||p.vehicleBody==='motorcycle'));
@@ -55,9 +59,13 @@ function buildOtherRiders(){
     const paintSlot=p.paintSlot||paintParts.get(p.color);
     return {...p,paintSlot,visible:!p.vehicleBody||p.vehicleBody==='motorcycle',color:paintSlot==='paint'?slotColor:p.color};
    }));
-   a.uniqueColor=true;a.visible=false;a.pivot=.94;
+   a.uniqueColor=true;a.visible=false;a.pivot=.94;a.online=true;
    onlineSlots.push({index:i,actor:a,slotColor,active:false,peerId:'',name:'',color:slotColor,hasPose:false,vehicle:'motorcycle',
-    tx:0,ty:.94,tz:0,tyaw:0,tpitch:0,troll:0,lastSeen:0,emoteId:'',emoteUntil:0,chatText:'',chatUntil:0});
+    lastSeen:0,emoteId:'',emoteUntil:0,chatText:'',chatUntil:0,poses:new Array(ONLINE_ROAM.poseHistory),
+    poseCount:0,poseHead:0,lastSeq:-1,ping:null,
+    riderParts:a.parts.filter(part=>part.isRider),riderInput:{gas:false,brake:false,nitro:false},
+    rider:{vehicleType:'motorcycle',steer:0,velocity:0,spin:0,nitro:1,walkPhase:0,
+     pose:{head:0,chest:0,hips:0,time:i*2,air:false,landing:0},stunt:{air:false,crash:0,slide:0,pitch:0}}});
   }
  }
 }
@@ -118,7 +126,17 @@ function syncRaceNameEditor(){
 }
 function syncSplitHud(){
  const split=isTwoPlayer(),inRace=gameState.gameMode==='race';
- byId('hud').classList.toggle('is-split',split);
+ const hud=byId('hud'),soloRace=FEATURES.raceHudLayout&&inRace&&!split;
+ hud.classList.toggle('is-split',split);
+ if(hud.classList.contains('is-solo-race')!==soloRace){
+  hud.classList.toggle('is-solo-race',soloRace);
+  const tools=byId('rideTools'),actions=byId('raceActions'),menu=byId('raceMenu'),race=byId('raceModeBtn');
+  const focused=document.activeElement===race;
+  actions.hidden=!soloRace;menu.open=false;
+  if(soloRace){actions.prepend(race);menu.append(tools);}
+  else{actions.before(tools);byId('viewMode').before(race);}
+  if(focused)race.focus();
+ }
  for(const id of ['viewMode','photoButton'])byId(id).disabled=split;
  if(split)byId('replayOffer').hidden=true;
  for(const id of ['splitDivider','p1Hud','p2Hud','mapLegend'])byId(id).hidden=!split;
@@ -164,14 +182,16 @@ function closeRacePanel(){
  else resume();
 }
 let onlineReturn='setup';
-function showOnlinePanel(){
+function showOnlinePanel(inviteCode=null,createRoom=true){
  if(!FEATURES.onlineFreeRoam||!['setup','pause'].includes(gameState.mode))return;
  onlineReturn=gameState.mode;gameState.mode='online';syncRaceNameEditor();byId('pauseSettings').hidden=true;byId('pauseRadio').hidden=true;clearInput();updateEngine();
  byId('setup').hidden=true;byId('helpText').hidden=true;byId('garagePanel').hidden=true;byId('achievementsPanel').hidden=true;byId('phonePanel').hidden=true;byId('racePanel').hidden=true;byId('restart').hidden=true;byId('garageBtn').hidden=true;byId('badgesBtn').hidden=true;byId('connectPhone').hidden=true;byId('raceBtn').hidden=true;byId('onlineRoamBtn').hidden=true;byId('rematchBtn').hidden=true;if(byId('newGameBtn'))byId('newGameBtn').hidden=true;if(byId('startRaceBtn'))byId('startRaceBtn').hidden=true;
  byId('onlinePanel').hidden=false;byId('overlay').hidden=false;byId('pause').disabled=true;
  byId('title').textContent='Online Free Roam';byId('time').textContent='';byId('action').textContent='Back';
- if(!onlineState.joining&&!onlinePeer)ensureOnlineHostPeer();
+ if(inviteCode!==null)byId('onlineJoinInput').value=inviteCode;
+ else if(createRoom&&!onlineState.joining&&!onlinePeer&&!onlineState.retry)ensureOnlineHostPeer();
  renderOnlinePanel();
+ if(inviteCode!==null&&!phonePointer.matches)byId('onlineName').focus();
 }
 function closeOnlinePanel(){
  byId('onlinePanel').hidden=true;
@@ -179,8 +199,17 @@ function closeOnlinePanel(){
  else if(onlineReturn==='pause')dialog('pause');
  else resume();
 }
+function rideOnlineRoom(){
+ if(onlineReturn==='setup')startRide('freeRoam');
+ else{byId('onlinePanel').hidden=true;resume();}
+}
+function openOnlineInvite(){
+ const code=new URLSearchParams(location.search).get('room');
+ if(code!==null)showOnlinePanel(code.trim().toUpperCase().slice(0,ONLINE_ROAM.codeLength+1));
+}
 function setupNetworkPanels(){
- byId('onlineRoamBtn').onclick=showOnlinePanel;
+ byId('onlineRoamBtn').onclick=()=>showOnlinePanel();
+ byId('onlineRideBtn').onclick=rideOnlineRoom;
 }
 const PHONE_CDN={
  qr:'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'
@@ -215,7 +244,6 @@ function setupMultiplayer(){
  laptopIp=(()=>{try{return cleanLaptopIp(localStorage.getItem(LAPTOP_IP_KEY)||'');}catch{return '';}})();
  byId('phoneIpInput').addEventListener('input',e=>onLaptopIpEdit(e.target.value));
  byId('raceIpInput').addEventListener('input',e=>onLaptopIpEdit(e.target.value));
- if(byId('onlineIpInput'))byId('onlineIpInput').addEventListener('input',e=>onLaptopIpEdit(e.target.value));
  wireCopyBtn('copyPhoneUrl1',()=>controllerUrlFor(1),'Copy P1');
  wireCopyBtn('copyPhoneUrl2',()=>controllerUrlFor(2),'Copy P2');
  // 2-Player Race (PeerJS)
@@ -236,20 +264,23 @@ function setupMultiplayer(){
   gameState.raceWinner=null;gameState.localWinner=null;startRide('race');
  };
  // Online Free Roam (PeerJS star topology, up to 4 players)
- onlineCode=makeRoomCode();
+ onlineCode='';
  onlinePeer=null;
  onlineHostConn=null;
  lastOnlineSend=0;
- onlineIdSeq=1;
+ refreshOnlineDebug=setupOnlineDebug(()=>onlineCode||byId('onlineJoinInput').value);
+ window.addEventListener('pagehide',()=>{if(onlinePeer||onlineState.joining)leaveOnlineRoom();});
  {
   const cBtn=byId('copyOnlineUrl');
   if(cBtn)cBtn.onclick=()=>{
    const url=onlineShareUrl();
    if(url&&navigator.clipboard&&navigator.clipboard.writeText){
-    navigator.clipboard.writeText(url).then(()=>{cBtn.textContent='Copied!';setTimeout(()=>{cBtn.textContent='Copy Room Link';},1500);}).catch(()=>{});
+    navigator.clipboard.writeText(url).then(()=>{cBtn.textContent='Copied!';setTimeout(()=>{cBtn.textContent='Copy link';},1500);}).catch(()=>showToast('Select the room link to copy it.'));
    }
   };
  }
+ byId('shareOnlineUrl').onclick=shareOnlineRoom;
+ byId('retryOnlineBtn').onclick=()=>onlineState.retry?.();
  {
   const jBtn=byId('onlineJoinBtn'),lBtn=byId('leaveOnlineBtn'),name=byId('onlineName');
   if(name){
@@ -259,12 +290,12 @@ function setupMultiplayer(){
     settings.onlineName=cleanOnlineName(name.value,player||PERSONAL.name);
     name.value=settings.onlineName;
     settingsSave(SETTINGS.key,settings);
-    broadcastOnlineMessage({type:'hello',id:onlineState.myId||'host',name:onlineName(),color:cleanOnlineColor(byId('paint').value)});
+    broadcastOnlineMessage(onlineHello());
     renderOnlineRoster();
    };
   }
   if(jBtn)jBtn.onclick=()=>joinOnlineRoom(byId('onlineJoinInput').value);
-  if(lBtn)lBtn.onclick=()=>leaveOnlineRoom(true);
+  if(lBtn)lBtn.onclick=()=>{leaveOnlineRoom();closeOnlinePanel();};
  }
  window.__onlineTest={validateOnlineMessage,handleValidatedOnlineMessage,joinOnlineRoom,ensureOnlineHostPeer,leaveOnlineRoom,sendOnlineEmote,sendOnlineChat,state:onlineState,slots:onlineSlots};
 }
@@ -661,8 +692,8 @@ function updateRace(dt,now){
  }
 }
 const onlineClientConns=new Map();
-const onlineState={connected:false,isHost:false,joining:false,myId:'',status:'Share link or enter a friend\'s code (up to 4 riders).'};
-const _roamStateMsg={type:'state',id:'',x:0,y:.94,z:0,yaw:0,pitch:0,roll:0,speed:0,vehicle:'motorcycle'};
+const onlineState={connected:false,isHost:false,joining:false,ready:false,myId:'',status:'Enter a friend’s room code.',retry:null};
+const _roamStateMsg={type:'state',id:'',seq:0,x:0,y:.94,z:0,yaw:0,pitch:0,roll:0,speed:0,steer:0,pose:0,slide:0,vehicle:'motorcycle'};
 function cleanOnlineName(value,fallback='Friend'){
  return (typeof value==='string'?value.replace(/[<>&"'\x00-\x1f\x7f]/g,'').trim().slice(0,ONLINE_ROAM.maxNameLength).trim():'')||fallback;
 }
@@ -670,14 +701,30 @@ function onlineName(){return cleanOnlineName(FEATURES.phoneOnlineRooms&&settings
 function cleanOnlineColor(value,fallback='#ff9f43'){
  return typeof value==='string'&&/^#[0-9a-fA-F]{6}$/.test(value)?value:fallback;
 }
-function onlineShareUrl(){return buildShareUrl('index.html?room='+onlineCode);}
+function canShareOnline(){
+ const host=location.hostname.toLowerCase().replace(/\.$/,'');
+ return location.protocol==='https:'&&host.includes('.')&&!host.endsWith('.local')&&!host.endsWith('.localhost')&&
+  !host.endsWith('.internal')&&!host.endsWith('.test')&&!/^[\d.]+$/.test(host)&&!host.includes(':');
+}
+function onlineShareUrl(){
+ return canShareOnline()&&onlineState.isHost&&onlineState.ready?new URL('/?room='+onlineCode,location.origin).href:'';
+}
+async function shareOnlineRoom(){
+ const url=onlineShareUrl();if(!url)return;
+ const message='Join my game: '+url;
+ if(navigator.share){
+  try{await navigator.share({text:message});return;}
+  catch(error){if(error.name==='AbortError')return;}
+ }
+ window.open('https://wa.me/?text='+encodeURIComponent(message),'_blank','noopener');
+}
 function getOnlineEmote(id){return ONLINE_ROAM.emotes.find(e=>e.id===id)||null;}
 function formatSlotTag(slot){
  const nowSec=performance.now()/1000;
  const em=slot.emoteUntil>nowSec?getOnlineEmote(slot.emoteId):null;
  if(slot.chatUntil>nowSec&&slot.chatText)return (em?em.icon+' ':'')+slot.name+': '+slot.chatText;
  if(em)return em.icon+' '+slot.name;
- return slot.name||'Friend';
+ return (slot.name||'Friend')+(slot.ping===null?'':' · '+slot.ping+' ms');
 }
 function syncOnlineCommBar(){
  const bar=byId('onlineCommBar');
@@ -737,11 +784,16 @@ function renderOnlinePanel(){
  const name=byId('onlineName');if(name&&name!==document.activeElement)name.value=onlineName();
  if(!byId('onlinePanel'))return;
  const url=onlineShareUrl();
- renderShareQrAndText(
-  {warn:'onlineLocalWarn',ipRow:'onlineIpRow',ipInput:'onlineIpInput',qr:'onlineQr',url:'onlineUrl',code:'onlineCode',copy:'copyOnlineUrl'},
-  url,'http://<laptop-ip>'+(location.port?':'+location.port:'')+'/index.html?room='+onlineCode,onlineCode
- );
- if(byId('leaveOnlineBtn'))byId('leaveOnlineBtn').hidden=!onlineState.connected&&!onlineState.joining;
+ byId('onlineLocalWarn').hidden=canShareOnline();
+ byId('onlineInvite').hidden=!onlineState.isHost||!onlineState.ready;
+ byId('onlineCode').textContent=onlineCode;
+ byId('onlineUrl').textContent=url;
+ for(const id of ['onlineQr','onlineUrl','copyOnlineUrl','shareOnlineUrl'])byId(id).hidden=!url;
+ if(url)renderQrInto('onlineQr',url);
+ byId('retryOnlineBtn').hidden=!onlineState.retry;
+ byId('onlineJoinBtn').disabled=onlineState.joining;
+ byId('onlineRideBtn').hidden=!onlineState.ready&&!onlineState.connected;
+ byId('leaveOnlineBtn').hidden=!onlinePeer&&!onlineState.joining;
  if(byId('onlinePanelStatus'))byId('onlinePanelStatus').textContent=onlineState.status;
  renderOnlineRoster();
 }
@@ -758,9 +810,9 @@ function allocateOnlineSlot(peerId,name,color){
  free.active=true;free.peerId=peerId;
  free.name=cleanOnlineName(name,'Friend');
  free.color=cleanOnlineColor(color,free.slotColor);
- free.hasPose=false;free.lastSeen=performance.now();
+ free.hasPose=false;free.lastSeen=performance.now();free.ping=null;free.poseCount=0;free.poseHead=0;free.lastSeq=-1;
  free.emoteId='';free.emoteUntil=0;free.chatText='';free.chatUntil=0;
- free.actor.visible=true;
+ free.actor.visible=false;
  if(window.__updateOnlineVisuals)window.__updateOnlineVisuals(free.index,formatSlotTag(free),free.color);
  renderOnlineRoster();
  return free;
@@ -786,13 +838,14 @@ function cleanOnlineId(value){
 function validateOnlineMessage(raw){
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
  const keys=Object.keys(raw);
- if(keys.length>12)return null;
+ if(keys.length>16)return null;
  for(const k of keys)if(k==='__proto__'||k==='constructor'||k==='prototype')return null;
  try{if(JSON.stringify(raw).length>ONLINE_ROAM.maxMessageBytes)return null;}catch{return null;}
  if(typeof raw.type!=='string'||!ONLINE_ROAM.allowedTypes.includes(raw.type))return null;
  const maxR=WORLD.radius+ONLINE_ROAM.positionMargin;
+ const version=typeof raw.version==='string'&&/^[a-zA-Z0-9.+-]{1,48}$/.test(raw.version)?raw.version:'unknown';
  if(raw.type==='hello'){
-  return {type:'hello',id:cleanOnlineId(raw.id),name:cleanOnlineName(raw.name,'Friend'),color:cleanOnlineColor(raw.color,'#ff9f43')};
+  return {type:'hello',id:cleanOnlineId(raw.id),name:cleanOnlineName(raw.name,'Friend'),color:cleanOnlineColor(raw.color,'#ff9f43'),version};
  }
  if(raw.type==='state'){
   const {x,y,z,yaw,pitch,roll,speed}=raw;
@@ -806,6 +859,10 @@ function validateOnlineMessage(raw){
    pitch:Number.isFinite(pitch)?clamp(pitch,-Math.PI,Math.PI):0,
    roll:Number.isFinite(roll)?clamp(roll,-Math.PI,Math.PI):0,
    speed:Number.isFinite(speed)?clamp(speed,ONLINE_ROAM.minSpeed,ONLINE_ROAM.maxSpeed):0,
+   seq:Number.isSafeInteger(raw.seq)&&raw.seq>=0?raw.seq:0,
+   steer:Number.isFinite(raw.steer)?clamp(raw.steer,-1,1):0,
+   pose:Number.isInteger(raw.pose)?clamp(raw.pose,0,15):0,
+   slide:Number.isFinite(raw.slide)?clamp(raw.slide,-1,1):0,
    vehicle:raw.vehicle==='foot'||typeof raw.vehicle==='string'&&Object.prototype.hasOwnProperty.call(VEHICLES.types,raw.vehicle)?raw.vehicle:'motorcycle'
   };
  }
@@ -820,7 +877,9 @@ function validateOnlineMessage(raw){
  if(raw.type==='leave'){
   return {type:'leave',id:cleanOnlineId(raw.id)};
  }
- if(raw.type==='roomFull'){return {type:'roomFull'};}
+ if(raw.type==='roomFull'||raw.type==='hostLeft'||raw.type==='updateNeeded')return {type:raw.type,version};
+ if(raw.type==='ping'||raw.type==='pong')return Number.isFinite(raw.at)&&raw.at>=0?{type:raw.type,at:raw.at}:null;
+ if(raw.type==='latency')return Number.isFinite(raw.ms)?{type:'latency',id:cleanOnlineId(raw.id),ms:clamp(Math.round(raw.ms),0,ONLINE_ROAM.timeoutMs)}:null;
  if(raw.type==='welcome'){
   const outRoster=[];
   if(Array.isArray(raw.roster)){
@@ -830,7 +889,7 @@ function validateOnlineMessage(raw){
     }
    }
   }
-  return {type:'welcome',myId:cleanOnlineId(raw.myId),roster:outRoster};
+  return {type:'welcome',myId:cleanOnlineId(raw.myId),roster:outRoster,version};
  }
  return null;
 }
@@ -840,12 +899,6 @@ function playHornPattern(){
 }
 function handleValidatedOnlineMessage(senderId,msg){
  const fromId=senderId||msg.id;
- if(msg.type==='roomFull'){
-  onlineState.status='Room is full (max '+ONLINE_ROAM.maxPlayers+' riders).';
-  leaveOnlineRoom(false);
-  if(gameState.mode==='online')renderOnlinePanel();
-  return;
- }
  if(msg.type==='welcome'){
   onlineState.myId=msg.myId||onlineState.myId;
   onlineState.connected=true;onlineState.joining=false;
@@ -866,24 +919,19 @@ function handleValidatedOnlineMessage(senderId,msg){
   return;
  }
  if(msg.type==='leave'){releaseOnlineSlot(fromId);return;}
- const slot=onlineSlots.find(s=>s.active&&s.peerId===fromId)||allocateOnlineSlot(fromId,'Friend',ONLINE_ROAM.tagColors[0]);
+ const slot=onlineSlots.find(s=>s.active&&s.peerId===fromId);
  if(!slot)return;
- slot.lastSeen=performance.now();
  if(msg.type==='state'){
-  if(FEATURES.phoneOnlineRooms&&msg.vehicle!==slot.vehicle){
-   slot.vehicle=msg.vehicle;
-   for(const p of slot.actor.parts){
-    p.visible=!p.vehicleBody||p.vehicleBody===msg.vehicle;
-    if(p.actorMesh)p.actorMesh.visible=p.visible;
-   }
-  }
-  slot.tx=msg.x;slot.ty=msg.y;slot.tz=msg.z;slot.tyaw=msg.yaw;slot.tpitch=msg.pitch;slot.troll=msg.roll;
-  if(!slot.hasPose){
-   slot.actor.x=msg.x;slot.actor.y=msg.y;slot.actor.z=msg.z;
-   slot.actor.yaw=msg.yaw;slot.actor.pitch=msg.pitch;slot.actor.roll=msg.roll;
-   slot.hasPose=true;
-  }
-  slot.actor.visible=true;
+  if(msg.seq<=slot.lastSeq)return;
+  msg.at=slot.lastSeen=performance.now();slot.lastSeq=msg.seq;
+  slot.poses[slot.poseHead]=msg;
+  slot.poseHead=(slot.poseHead+1)%ONLINE_ROAM.poseHistory;
+  slot.poseCount=Math.min(slot.poseCount+1,ONLINE_ROAM.poseHistory);slot.hasPose=true;
+ }else if(msg.type==='latency'){
+  if(slot.ping===msg.ms)return;
+  slot.ping=msg.ms;
+  if(window.__updateOnlineVisuals)window.__updateOnlineVisuals(slot.index,formatSlotTag(slot),slot.color);
+  renderOnlineRoster();
  }else if(msg.type==='emote'){
   const em=getOnlineEmote(msg.emoteId);if(!em)return;
   slot.emoteId=em.id;slot.emoteUntil=performance.now()/1000+ONLINE_ROAM.emoteSeconds;
@@ -899,137 +947,324 @@ function handleValidatedOnlineMessage(senderId,msg){
   showToast(slot.name+': '+ph.text,2.8);
  }
 }
+
+let onlineAttempt=0,onlineDeadline,onlineHeartbeat,onlineRejoin,onlineSignalRetry;
+let onlineWasConnected=false,onlineHostMissing=false,joinAfterWelcome=false;
+let refreshOnlineDebug=()=>{};
+
+function sendOnline(conn,msg){
+ const link=onlineNetwork.links.get(conn);
+ if(!conn?.open)return;
+ if(msg.type==='state'&&conn.dataChannel?.bufferedAmount>ONLINE_ROAM.maxMessageBytes*4)return;
+ try{conn.send(msg);if(link)link.tx++;}
+ catch{onlineError('Could not send '+msg.type);}
+}
 function broadcastOnlineMessage(msg,excludePeerId=''){
  if(onlineState.isHost){
-  for(const [cid,conn] of onlineClientConns){
-   if(cid===excludePeerId||!conn||!conn.open)continue;
-   try{conn.send(msg);}catch{}
-  }
- }else if(onlineHostConn&&onlineHostConn.open){
-  try{onlineHostConn.send(msg);}catch{}
- }
+  for(const [id,conn] of onlineClientConns)if(id!==excludePeerId)sendOnline(conn,msg);
+ }else sendOnline(onlineHostConn,msg);
+}
+function onlineHello(){
+ return {type:'hello',id:onlineState.myId,name:onlineName(),color:cleanOnlineColor(byId('paint').value),version:gameVersion};
 }
 function buildHostRoster(){
- const list=[{id:'host',name:onlineName(),color:cleanOnlineColor(byId('paint').value,PERSONAL.bike)}];
+ const list=[onlineHello()];
  for(const s of onlineSlots)if(s.active)list.push({id:s.peerId,name:s.name,color:s.color});
  return list;
 }
-function attachOnlineHostClient(conn){
- if(onlineClientConns.size>=ONLINE_ROAM.maxPlayers-1){
-  conn.on('open',()=>{try{conn.send({type:'roomFull'});}catch{} setTimeout(()=>{try{conn.close();}catch{}},80);});
-  return;
- }
- const cid='c'+(onlineIdSeq++);
- onlineClientConns.set(cid,conn);
- conn.on('open',()=>{
-  if(!onlineClientConns.has(cid))return;
-  onlineState.isHost=true;onlineState.connected=true;onlineState.myId='host';
-  allocateOnlineSlot(cid,'Friend',ONLINE_ROAM.tagColors[onlineSlots.findIndex(s=>!s.active)%3]);
-  const roster=buildHostRoster();
-  try{conn.send({type:'welcome',myId:cid,roster});}catch{}
-  onlineState.status='Hosting room '+onlineCode+' ('+roster.length+'/'+ONLINE_ROAM.maxPlayers+')';
-  if(gameState.mode==='online')renderOnlinePanel();
-  showToast('Friend joined Free Roam!');
- });
- conn.on('data',raw=>{
-  const msg=validateOnlineMessage(raw);
-  if(!msg||!onlineClientConns.has(cid)||msg.type==='welcome'||msg.type==='roomFull')return;
-  if(msg.type==='leave'){conn.close();return;}
-  msg.id=cid;
-  handleValidatedOnlineMessage(cid,msg);
-  broadcastOnlineMessage(msg,cid);
- });
- const onDrop=()=>{
-  if(!onlineClientConns.has(cid))return;
-  onlineClientConns.delete(cid);
-  releaseOnlineSlot(cid);
-  broadcastOnlineMessage({type:'leave',id:cid},cid);
-  onlineState.status='Hosting room '+onlineCode+' ('+(1+onlineSlots.filter(s=>s.active).length)+'/'+ONLINE_ROAM.maxPlayers+')';
-  if(gameState.mode==='online')renderOnlinePanel();
- };
- conn.on('close',onDrop);conn.on('error',onDrop);
+function setOnlineStatus(status){
+ onlineState.status=status;
+ if(gameState.mode==='online')renderOnlinePanel();
+ refreshOnlineDebug();
 }
-function attachOnlineToHost(conn,cleanCode){
- onlineHostConn=conn;onlineState.isHost=false;onlineState.joining=true;
- conn.on('open',()=>{
-  if(onlineHostConn!==conn)return;
-  onlineState.connected=true;onlineState.joining=false;
-  const myColor=cleanOnlineColor(byId('paint').value,PERSONAL.bike);
-  try{conn.send({type:'hello',name:onlineName(),color:myColor});}catch{}
-  onlineState.status='Connected to room '+cleanCode+'!';
-  renderOnlineRoster();
-  if(gameState.mode==='online')renderOnlinePanel();
-  showToast('Joined Free Roam room '+cleanCode+'!');
- });
+function onlineStop(message,retry=null){
+ const wasInRoom=onlineWasConnected;
+ onlineError(message);
+ leaveOnlineRoom(false,false);
+ onlineState.retry=retry;
+ setOnlineStatus(message);
+ if(wasInRoom&&gameState.mode==='ride'&&byId('settingsScreen').hidden){
+  dialog('pause');
+  showOnlinePanel(null,false);
+ }else if(gameState.mode!=='online')showToast(message);
+}
+function readOnlinePacket(link,raw){
+ if(!onlineNetwork.links.has(link.conn))return null;
+ const msg=validateOnlineMessage(raw);
+ if(!msg)return null;
+ link.rx++;
+ return msg;
+}
+function onlineControlPacket(link,msg,remoteId){
+ if(msg.type==='ping'){sendOnline(link.conn,{type:'pong',at:msg.at});return true;}
+ if(msg.type!=='pong')return false;
+ if(!link.pingAt||msg.at!==link.pingAt)return true;
+ link.rtt=clamp(Math.round(performance.now()-msg.at),0,ONLINE_ROAM.timeoutMs);
+ link.pingAt=0;
+ handleValidatedOnlineMessage(remoteId,{type:'latency',ms:link.rtt});
+ if(onlineState.isHost)broadcastOnlineMessage({type:'latency',id:remoteId,ms:link.rtt},remoteId);
+ return true;
+}
+function disposeOnlineConnection(conn){
+ untrackOnlineLink(conn);
+ conn?.close();
+}
+function rejectOnlineClient(conn,type){
+ onlineError(type==='updateNeeded'?'Guest game version differs: '+conn.peer:'Room is full');
+ sendOnline(conn,{type,version:gameVersion});
+ setTimeout(()=>disposeOnlineConnection(conn),ONLINE_ROAM.rejectionDelayMs);
+}
+function attachOnlineHostClient(conn){
+ if(onlineNetwork.links.size>=ONLINE_ROAM.maxPlayers*2){conn.close();return;}
+ const id=cleanOnlineId(conn.peer);
+ if(!id||id==='host'){conn.close();return;}
+ const link=trackOnlineLink(conn);
  conn.on('data',raw=>{
-  const msg=validateOnlineMessage(raw);
+  const msg=readOnlinePacket(link,raw);
+  if(!msg||link.rejected)return;
+  if(!link.accepted){
+   if(msg.type!=='hello')return;
+   link.version=msg.version;
+   if(msg.version!==gameVersion){link.rejected=true;rejectOnlineClient(conn,'updateNeeded');return;}
+   const previous=onlineClientConns.get(id);
+   if(!previous&&onlineClientConns.size>=ONLINE_ROAM.maxPlayers-1){
+    link.rejected=true;rejectOnlineClient(conn,'roomFull');return;
+   }
+   onlineClientConns.set(id,conn);
+   if(previous&&previous!==conn){
+    releaseOnlineSlot(id);
+    broadcastOnlineMessage({type:'leave',id},id);
+    disposeOnlineConnection(previous);
+   }
+   link.accepted=true;
+   allocateOnlineSlot(id,msg.name,msg.color);
+   sendOnline(conn,{type:'welcome',myId:id,roster:buildHostRoster(),version:gameVersion});
+   setOnlineStatus('Hosting room '+onlineCode+' ('+(1+onlineClientConns.size)+'/'+ONLINE_ROAM.maxPlayers+').');
+   showToast('Friend joined Free Roam!');
+  }
+  link.lastAt=performance.now();
+  if(onlineControlPacket(link,msg,id))return;
+  if(msg.type==='leave'){disposeOnlineConnection(conn);drop();return;}
+  if(msg.type==='hello'&&msg.version!==gameVersion)return;
+  if(!['hello','state','emote','chat'].includes(msg.type))return;
+  msg.id=id;
+  broadcastOnlineMessage(msg,id);
+  handleValidatedOnlineMessage(id,msg);
+ });
+ function drop(error){
+  if(error)onlineError('Guest connection: '+(error.type||error.message));
+  untrackOnlineLink(conn);
+  if(onlineClientConns.get(id)!==conn)return;
+  onlineClientConns.delete(id);
+  releaseOnlineSlot(id);
+  broadcastOnlineMessage({type:'leave',id});
+  setOnlineStatus('Room '+onlineCode+' ready ('+(1+onlineClientConns.size)+'/'+ONLINE_ROAM.maxPlayers+').');
+ }
+ conn.on('close',drop);conn.on('error',drop);
+ link.expire=()=>{disposeOnlineConnection(conn);drop();};
+}
+function attachOnlineToHost(conn,code){
+ onlineHostConn=conn;
+ const link=trackOnlineLink(conn);
+ const retry=()=>joinOnlineRoom(code);
+ conn.on('open',()=>sendOnline(conn,onlineHello()));
+ conn.on('data',raw=>{
+  if(onlineHostConn!==conn)return;
+  const msg=readOnlinePacket(link,raw);
   if(!msg)return;
+  link.lastAt=performance.now();
+  if(msg.type==='updateNeeded'||msg.type==='welcome'&&msg.version!==gameVersion){
+   link.version=msg.version;
+   onlineStop('Update needed, reload the page');return;
+  }
+  if(msg.type==='roomFull'){onlineStop('Room is full (max '+ONLINE_ROAM.maxPlayers+' riders).',retry);return;}
+  if(msg.type==='hostLeft'){onlineStop('Host left',retry);return;}
+  if(msg.type==='welcome'){
+   if(link.accepted||!msg.myId)return;
+   link.version=msg.version;link.accepted=true;
+   onlineWasConnected=true;onlineHostMissing=false;
+   clearTimeout(onlineDeadline);onlineDeadline=null;
+   handleValidatedOnlineMessage('host',msg);
+   setOnlineStatus('Connected to room '+code+'.');
+   if(joinAfterWelcome&&gameState.mode==='online')rideOnlineRoom();
+   joinAfterWelcome=false;
+   return;
+  }
+  if(!link.accepted||onlineControlPacket(link,msg,'host'))return;
   handleValidatedOnlineMessage(msg.id||'host',msg);
  });
- const onClose=()=>{
+ function drop(error){
   if(onlineHostConn!==conn)return;
-  onlineHostConn=null;onlineState.connected=false;onlineState.joining=false;
+  if(error)onlineError('Host connection: '+(error.type||error.message));
+  onlineHostConn=null;
+  disposeOnlineConnection(conn);
+  onlineState.connected=false;
   clearAllOnlineSlots();
-  onlineState.status='Disconnected from Free Roam room.';
-  if(gameState.mode==='online')renderOnlinePanel();
- };
- conn.on('close',onClose);conn.on('error',onClose);
+  if(onlineWasConnected){
+   onlineState.joining=true;
+   setOnlineStatus('Connection lost. Reconnecting to '+code+'?');
+   scheduleOnlineDeadline(false,code);
+  }
+  if(!onlineRejoin)onlineRejoin=setTimeout(()=>{
+   onlineRejoin=null;
+   if(onlinePeer?.open&&!onlineHostConn)dialOnlineHost(code);
+  },ONLINE_ROAM.retryMs);
+ }
+ conn.on('close',drop);conn.on('error',drop);
+ link.expire=()=>drop(new Error('Heartbeat timed out'));
 }
-let onlineAttempt=0;
-function ensureOnlineHostPeer(){
- if(!FEATURES.onlineFreeRoam||(!FEATURES.phoneOnlineRooms&&handheldPhone))return;
- if(onlinePeer&&!onlinePeer.destroyed)return;
+function dialOnlineHost(code){
+ try{
+  const conn=onlinePeer.connect(ONLINE_ROAM.prefix+code,{reliable:false});
+  if(conn)attachOnlineToHost(conn,code);
+ }catch(error){onlineError('Could not start room connection: '+error.message);}
+}
+function scheduleOnlineDeadline(host,code){
+ if(onlineDeadline)return;
+ onlineDeadline=setTimeout(()=>{
+  const message=onlineHostMissing?'Host left':onlineWasConnected?'Reconnection timed out. Check your internet connection and try again.':
+   'Connection timed out after 15 seconds. Check your internet connection and try again.';
+  onlineStop(message,host?ensureOnlineHostPeer:()=>joinOnlineRoom(code));
+ },ONLINE_ROAM.timeoutMs);
+}
+function tickOnlineHeartbeat(){
+ const now=performance.now();
+ for(const link of onlineNetwork.links.values()){
+  sampleOnlineLink(link,now);
+  if(now-link.lastAt>(link.accepted?ONLINE_ROAM.silenceMs:ONLINE_ROAM.timeoutMs)){
+   link.expire();continue;
+  }
+  if(!link.accepted)continue;
+  link.pingAt=now;
+  sendOnline(link.conn,{type:'ping',at:now});
+ }
+ refreshOnlineDebug();
+}
+function newOnlineCode(){
+ const random=crypto.getRandomValues(new Uint8Array(ONLINE_ROAM.codeLength));
+ let code='';
+ for(const n of random)code+=ONLINE_ROAM.codeAlphabet[n%ONLINE_ROAM.codeAlphabet.length];
+ return code;
+}
+async function startOnlinePeer(host,code){
  const attempt=++onlineAttempt;
- onlineState.isHost=true;onlineState.myId='host';onlineState.status='Connecting Free Roam room...';
- loadPeer().then(({Peer})=>{
-  if(attempt!==onlineAttempt||(onlinePeer&&!onlinePeer.destroyed))return;
-  const peer=new Peer(ONLINE_ROAM.prefix+onlineCode,PHONE_CONTROLLER.peerOptions);
-  onlinePeer=peer;
-  peer.on('open',()=>{if(attempt!==onlineAttempt)return;onlineState.status='Room '+onlineCode+' ready (1/'+ONLINE_ROAM.maxPlayers+').';if(gameState.mode==='online')renderOnlinePanel();});
-  peer.on('connection',conn=>{if(attempt===onlineAttempt)attachOnlineHostClient(conn);else conn.close();});
-  peer.on('error',err=>{
-   if(attempt!==onlineAttempt)return;
-   if(err&&err.type==='unavailable-id'){
-    onlineCode=makeRoomCode();try{peer.destroy();}catch{} onlinePeer=null;ensureOnlineHostPeer();
-    if(gameState.mode==='online')renderOnlinePanel();
-   }else{
-    onlineState.status='Free Roam signalling error.';if(gameState.mode==='online')renderOnlinePanel();
+ onlineState.retry=null;onlineState.isHost=host;onlineState.joining=true;onlineState.myId=host?'host':'';
+ onlineNetwork.signal='connecting';onlineNetwork.ice='Fetching ICE credentials?';
+ onlineNetwork.lastLinks.length=0;
+ setOnlineStatus(host?'Creating room?':'Joining room '+code+'?');
+ scheduleOnlineDeadline(host,code);
+ try{
+  const [{Peer},{options,source}]=await Promise.all([loadPeer(),onlinePeerOptions()]);
+  if(attempt!==onlineAttempt)return;
+  onlineNetwork.ice=source;
+  if(source.startsWith('STUN only'))onlineError(source);
+  function createPeer(){
+   const peer=new Peer(host?ONLINE_ROAM.prefix+onlineCode:'r'+newOnlineCode()+newOnlineCode()+newOnlineCode(),{...options,debug:0});
+   onlinePeer=peer;
+   const current=()=>attempt===onlineAttempt&&onlinePeer===peer;
+   peer.on('open',()=>{
+    if(!current())return;
+    onlineNetwork.signal='open';
+    if(host){
+     clearTimeout(onlineDeadline);onlineDeadline=null;
+     onlineState.ready=onlineState.connected=true;onlineState.joining=false;
+     setOnlineStatus('Room '+onlineCode+' ready ('+(1+onlineClientConns.size)+'/'+ONLINE_ROAM.maxPlayers+').');
+    }else if(!onlineHostConn)dialOnlineHost(code);
+    if(!onlineHeartbeat)onlineHeartbeat=setInterval(tickOnlineHeartbeat,ONLINE_ROAM.heartbeatMs);
+    refreshOnlineDebug();
+   });
+   peer.on('connection',conn=>{if(current()&&host)attachOnlineHostClient(conn);else conn.close();});
+   function scheduleSignalRetry(){
+    if(onlineSignalRetry)return;
+    onlineSignalRetry=setTimeout(()=>{
+     onlineSignalRetry=null;
+     if(!current()||!peer.disconnected||peer.destroyed)return;
+     onlineNetwork.signal='reconnecting';
+     try{peer.reconnect();}catch{scheduleSignalRetry();}
+     refreshOnlineDebug();
+    },ONLINE_ROAM.retryMs);
    }
-  });
- }).catch(()=>{if(attempt!==onlineAttempt)return;onlineState.status='Offline — PeerJS unavailable.';if(gameState.mode==='online')renderOnlinePanel();});
+   peer.on('disconnected',()=>{
+    if(!current())return;
+    onlineNetwork.signal='disconnected';onlineError('PeerJS signaling disconnected');
+    refreshOnlineDebug();scheduleSignalRetry();
+   });
+   peer.on('error',error=>{
+    if(!current())return;
+    onlineError('PeerJS: '+(error.type||error.message));
+    if(host&&error.type==='unavailable-id'&&!onlineState.ready){
+     onlinePeer=null;peer.destroy();onlineCode=newOnlineCode();createPeer();return;
+    }
+    if(!host&&error.type==='peer-unavailable'){
+     if(!onlineWasConnected)onlineStop('Room not found',()=>joinOnlineRoom(code));
+     else if(!onlineState.connected&&!onlineRejoin){
+      onlineHostMissing=true;
+      onlineRejoin=setTimeout(()=>{
+      onlineRejoin=null;
+      if(current()&&peer.open){
+       if(onlineHostConn){const stale=onlineHostConn;onlineHostConn=null;disposeOnlineConnection(stale);}
+       dialOnlineHost(code);
+      }
+      },ONLINE_ROAM.retryMs);
+     }
+     return;
+    }
+    if(!peer.open)onlineNetwork.signal='error ('+(error.type||'unknown')+')';
+    if(peer.disconnected)scheduleSignalRetry();
+    refreshOnlineDebug();
+   });
+   peer.on('close',()=>{
+    if(!current())return;
+    onlineNetwork.signal='closed';
+    if(host&&onlineState.ready)onlineStop('Room signaling closed. Create a new room to keep playing online.',ensureOnlineHostPeer);
+    else refreshOnlineDebug();
+   });
+  }
+  createPeer();
+ }catch(error){
+  if(attempt!==onlineAttempt)return;
+  onlineNetwork.signal='error';
+  onlineError(error.message);
+  onlineStop('Could not start WebRTC. Check your browser and connection.',host?ensureOnlineHostPeer:()=>joinOnlineRoom(code));
+ }
+}
+function ensureOnlineHostPeer(){
+ if(!FEATURES.onlineFreeRoam||!FEATURES.phoneOnlineRooms&&handheldPhone||onlinePeer||onlineState.joining)return;
+ onlineCode=newOnlineCode();
+ startOnlinePeer(true,onlineCode);
 }
 function joinOnlineRoom(code){
- const clean=String(code||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,4);
- if(!FEATURES.onlineFreeRoam||(!FEATURES.phoneOnlineRooms&&handheldPhone)||clean.length!==4)return;
+ if(!FEATURES.onlineFreeRoam||!FEATURES.phoneOnlineRooms&&handheldPhone)return;
+ const clean=String(code||'').trim().toUpperCase();
+ if(!/^[A-HJ-NP-Z2-9]{4,6}$/.test(clean)){
+  setOnlineStatus('Room not found. Check the room code and try again.');return;
+ }
  leaveOnlineRoom(false);
- const attempt=onlineAttempt;
- onlineCode=clean;onlineState.isHost=false;onlineState.joining=true;onlineState.status=tr('Joining {0}...',clean);
- if(gameState.mode==='online')renderOnlinePanel();
- loadPeer().then(({Peer})=>{
-  if(attempt!==onlineAttempt)return;
-  const peer=new Peer(PHONE_CONTROLLER.peerOptions);
-  onlinePeer=peer;
-  peer.on('open',()=>{
-   if(attempt!==onlineAttempt)return;
-   const conn=peer.connect(ONLINE_ROAM.prefix+clean,{reliable:false});
-   attachOnlineToHost(conn,clean);
-  });
-  peer.on('error',()=>{if(attempt!==onlineAttempt)return;onlineState.joining=false;onlineState.status='Could not join room '+clean+'.';if(gameState.mode==='online')renderOnlinePanel();});
- }).catch(()=>{if(attempt!==onlineAttempt)return;onlineState.joining=false;onlineState.status='Offline — PeerJS unavailable.';if(gameState.mode==='online')renderOnlinePanel();});
+ settings.onlineName=cleanOnlineName(byId('onlineName').value,player||PERSONAL.name);
+ settingsSave(SETTINGS.key,settings);
+ onlineCode=clean;
+ joinAfterWelcome=gameState.mode==='online';
+ startOnlinePeer(false,clean);
 }
-function leaveOnlineRoom(restartHost=true){
+function leaveOnlineRoom(restartHost=false,notify=true){
  onlineAttempt++;
- for(const conn of onlineClientConns.values())try{conn.close();}catch{}
- onlineClientConns.clear();
- if(onlineHostConn)try{onlineHostConn.close();}catch{}
- onlineHostConn=null;
- if(onlinePeer&&!onlinePeer.destroyed)try{onlinePeer.destroy();}catch{}
- onlinePeer=null;
- onlineState.connected=false;onlineState.joining=false;onlineState.isHost=false;onlineState.myId='';
+ clearTimeout(onlineDeadline);clearTimeout(onlineRejoin);clearTimeout(onlineSignalRetry);clearInterval(onlineHeartbeat);
+ onlineDeadline=onlineRejoin=onlineHeartbeat=onlineSignalRetry=null;
+ if(notify&&onlineState.connected)broadcastOnlineMessage({type:onlineState.isHost?'hostLeft':'leave',id:onlineState.myId});
+ const links=[...onlineNetwork.links.keys()],peer=onlinePeer;
+ onlineClientConns.clear();onlineHostConn=null;onlinePeer=null;
+ if(notify&&onlineState.isHost)peer?.disconnect();
+ for(const conn of links)untrackOnlineLink(conn);
+ // Give the final room message time to leave the data channel before closing it.
+ const dispose=()=>{for(const conn of links)conn.close();peer?.destroy();};
+ if(notify&&links.length)setTimeout(dispose,ONLINE_ROAM.rejectionDelayMs);else dispose();
+ onlineWasConnected=onlineHostMissing=joinAfterWelcome=false;
+ onlineState.connected=onlineState.joining=onlineState.isHost=onlineState.ready=false;
+ onlineState.myId='';onlineState.retry=null;
  clearAllOnlineSlots();
- onlineState.status='Left room.';
- if(restartHost){onlineCode=makeRoomCode();ensureOnlineHostPeer();}
- if(gameState.mode==='online')renderOnlinePanel();
+ if(!onlineNetwork.signal.startsWith('error'))onlineNetwork.signal='closed';
+ setOnlineStatus('Left room.');
+ if(restartHost)ensureOnlineHostPeer();
 }
 function sendOnlineEmote(emoteId){
  const em=getOnlineEmote(emoteId);if(!em)return;
@@ -1044,49 +1279,105 @@ function sendOnlineChat(phraseIndex){
  if(!FEATURES.onlineFreeRoam||!onlineState.connected)return;
  broadcastOnlineMessage({type:'chat',id:onlineState.myId||'host',phraseIndex});
 }
+
+function mixAngle(a,b,t){
+ return a+wrapOnlineAngle(b-a)*t;
+}
+function wrapOnlineAngle(angle){
+ return Math.atan2(Math.sin(angle),Math.cos(angle));
+}
+function updateRemotePose(slot,dt,now){
+ const capacity=ONLINE_ROAM.poseHistory;
+ let index=(slot.poseHead-slot.poseCount+capacity)%capacity;
+ let from=slot.poses[index],to=from;
+ const target=now-ONLINE_ROAM.bufferMs;
+ for(let i=1;i<slot.poseCount;i++){
+  if(to.at>=target)break;
+  from=to;index=(index+1)%capacity;to=slot.poses[index];
+ }
+ const a=slot.actor,rider=slot.rider,input=slot.riderInput;
+ const span=to.at-from.at;
+ const teleport=Math.hypot(to.x-from.x,to.z-from.z)>ONLINE_ROAM.teleportDistance;
+ const t=span>0&&!teleport?clamp((target-from.at)/span,0,1):1;
+ const extra=!teleport?clamp(target-to.at,0,ONLINE_ROAM.extrapolateMs)/1000:0;
+ const vx=span>0?clamp((to.x-from.x)/span*1000,-ONLINE_ROAM.maxSpeed,ONLINE_ROAM.maxSpeed):0;
+ const vz=span>0?clamp((to.z-from.z)/span*1000,-ONLINE_ROAM.maxSpeed,ONLINE_ROAM.maxSpeed):0;
+ a.x=mix(from.x,to.x,t)+vx*extra;a.z=mix(from.z,to.z,t)+vz*extra;a.y=mix(from.y,to.y,t);
+ a.yaw=mixAngle(from.yaw,to.yaw,t);a.pitch=mixAngle(from.pitch,to.pitch,t);a.roll=mixAngle(from.roll,to.roll,t);
+ a.visible=true;
+ const pose=t<1?from:to;
+ if(pose.vehicle!==slot.vehicle){
+  slot.vehicle=pose.vehicle;
+  for(const part of a.parts){
+   part.visible=!part.vehicleBody||part.vehicleBody===slot.vehicle;
+   if(part.actorMesh)part.actorMesh.visible=part.visible;
+  }
+ }
+ rider.steer=mix(from.steer,to.steer,t);rider.velocity=mix(from.speed,to.speed,t);
+ if(slot.vehicle==='foot'){
+  const stride=clamp(rider.velocity/WALK.speed,-2,2);
+  rider.walkPhase+=dt*WALK.swingSpeed*Math.abs(stride);
+  poseWalker(Math.sin(rider.walkPhase)*WALK.swingAmp*stride,rider.steer,slot.riderParts);
+  return;
+ }
+ rider.vehicleType=slot.vehicle;rider.spin+=rider.velocity*dt;
+ rider.stunt.pitch=a.pitch;rider.stunt.slide=mix(from.slide,to.slide,t);rider.stunt.air=Boolean(pose.pose&1);
+ input.gas=Boolean(pose.pose&2);input.brake=Boolean(pose.pose&4);input.nitro=Boolean(pose.pose&8);
+ poseRider(rider,slot.riderParts,input,dt,slot.index+3);
+}
+function softenOnlineContact(dt){
+ if(gameState.walking||gameState.gameMode!=='freeRoam'||p1.stunt.crash)return;
+ const speed=gameState.velocity;
+ if(Math.abs(speed)<=ONLINE_ROAM.collisionMinSpeed)return;
+ const direction=Math.sign(speed),fx=Math.sin(gameState.heading)*direction,fz=-Math.cos(gameState.heading)*direction;
+ const y=poseHeight()+.065;
+ let depth=0;
+ for(const slot of onlineSlots){
+  const a=slot.actor;
+  if(!slot.active||!a.visible||slot.vehicle==='foot'||Math.abs(a.y-y)>ONLINE_ROAM.collisionHeight)continue;
+  const dx=a.x-gameState.posX,dz=a.z-gameState.posZ;
+  if(dx*fx+dz*fz<=0)continue;
+  depth=Math.max(depth,1-Math.hypot(dx,dz)/ONLINE_ROAM.collisionRadius);
+ }
+ if(depth>0)gameState.velocity=direction*Math.max(ONLINE_ROAM.collisionMinSpeed,Math.abs(speed)*Math.exp(-depth*ONLINE_ROAM.collisionDrag*dt));
+}
 function updateOnlineRoam(dt,now){
  if(!FEATURES.onlineFreeRoam||!onlineState.connected)return;
- const interval=1000/Math.max(5,ONLINE_ROAM.sendRate);
+ const interval=1000/ONLINE_ROAM.sendRate;
  if(now-lastOnlineSend>=interval){
-  lastOnlineSend=now;
-  _roamStateMsg.id=onlineState.myId||'host';
+  lastOnlineSend=now-(now-lastOnlineSend>interval*2?0:(now-lastOnlineSend)%interval);
+  _roamStateMsg.id=onlineState.myId||'host';_roamStateMsg.seq++;
   _roamStateMsg.x=playerX();_roamStateMsg.z=playerZ();
-  const walking=FEATURES.phoneOnlineRooms&&gameState.walking;
+  const walking=FEATURES.phoneOnlineRooms&&gameState.walking,stunt=gameState.stunt,input=p1.riderPoseInput;
   _roamStateMsg.y=walking?roadHeight(_roamStateMsg.x,_roamStateMsg.z)+pivotY:poseHeight()+.065;
-  const yaw=-playerYaw()-(walking?0:gameState.stunt.yaw);
-  _roamStateMsg.yaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));
-  _roamStateMsg.pitch=walking?0:gameState.stunt.pitch;_roamStateMsg.roll=walking?0:gameState.lean+gameState.stunt.roll;
-  _roamStateMsg.speed=gameState.velocity;
+  _roamStateMsg.yaw=wrapOnlineAngle(-playerYaw()+(walking?0:gameState.driftSlip*DRIFT.lean-stunt.yaw));
+  _roamStateMsg.pitch=walking?0:wrapOnlineAngle(stunt.pitch);
+  _roamStateMsg.roll=walking?0:wrapOnlineAngle(gameState.lean+stunt.roll);
+  _roamStateMsg.speed=gameState.velocity;_roamStateMsg.steer=gameState.steer||0;
+  _roamStateMsg.pose=walking?0:(stunt.air?1:0)|(input?.gas?2:0)|(input?.brake?4:0)|(input?.nitro?8:0);
+  _roamStateMsg.slide=walking?0:stunt.slide||0;
   _roamStateMsg.vehicle=FEATURES.phoneOnlineRooms?(walking?'foot':p1.vehicleType||'motorcycle'):'motorcycle';
   broadcastOnlineMessage(_roamStateMsg);
  }
- const k=1-Math.exp(-ONLINE_ROAM.interpRate*dt),nowSec=now/1000;
- for(let i=0;i<onlineSlots.length;i++){
-  const s=onlineSlots[i];
-  if(!s.active)continue;
-  if(now-s.lastSeen>ONLINE_ROAM.staleMs){releaseOnlineSlot(s.peerId);continue;}
-  if(s.hasPose){
-   const a=s.actor;
-   a.x=mix(a.x,s.tx,k);a.y=mix(a.y,s.ty,k);a.z=mix(a.z,s.tz,k);
-   a.yaw+=Math.atan2(Math.sin(s.tyaw-a.yaw),Math.cos(s.tyaw-a.yaw))*k;
-   a.pitch=mix(a.pitch,s.tpitch,k);a.roll=mix(a.roll,s.troll,k);
-  }
-  if(s.emoteUntil>0&&s.emoteUntil<=nowSec){
-   s.emoteUntil=0;s.emoteId='';
-   if(window.__updateOnlineVisuals)window.__updateOnlineVisuals(s.index,formatSlotTag(s),s.color);
-   renderOnlineRoster();
-  }
-  if(s.chatUntil>0&&s.chatUntil<=nowSec){
-   s.chatUntil=0;s.chatText='';
-   if(window.__updateOnlineVisuals)window.__updateOnlineVisuals(s.index,formatSlotTag(s),s.color);
+ const nowSec=now/1000;
+ for(const slot of onlineSlots){
+  if(!slot.active)continue;
+  if(slot.hasPose&&now-slot.lastSeen<=ONLINE_ROAM.staleMs)updateRemotePose(slot,dt,now);
+  else slot.actor.visible=false;
+  let refresh=false;
+  if(slot.emoteUntil>0&&slot.emoteUntil<=nowSec){slot.emoteUntil=0;slot.emoteId='';refresh=true;}
+  if(slot.chatUntil>0&&slot.chatUntil<=nowSec){slot.chatUntil=0;slot.chatText='';refresh=true;}
+  if(refresh){
+   if(window.__updateOnlineVisuals)window.__updateOnlineVisuals(slot.index,formatSlotTag(slot),slot.color);
    renderOnlineRoster();
   }
  }
+ if(gameState.mode==='ride')softenOnlineContact(dt);
 }
 export {
  buildOtherRiders, checkPhoneHealth, closeOnlinePanel, closePhonePanel, closeRacePanel,
  ensurePhonePeer, ghost, isTwoPlayer, joinOnlineRoom, joinRaceRoom, loadExternalScript,
- onlineSlots, onlineState, opponentActor, phoneInputActive, phoneSlotActive, phoneSlots,
+ onlineSlots, onlineState, openOnlineInvite, opponentActor, phoneInputActive, phoneSlotActive, phoneSlots,
  raceColor, raceNames, raceState, sendOnlineChat, sendOnlineEmote, sendPhoneEvent,
  sendPhoneTelemetry, sendRaceWin, setRaceName, setupMultiplayer, setupNetworkPanels,
  setupPhoneSlots, setupRaceNames, showPhonePanel, showRacePanel, syncRaceNameEditor,

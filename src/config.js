@@ -101,12 +101,12 @@ const SURFACES={
  mud:{id:'mud',grip:.45,accel:.68,maxSpeed:.68,drag:1.4,particles:'mud',sound:'wet',color:'#6d5d47'}
 };
 const FEATURES={...APP_FEATURES,freeRoam:true,softBoundary:true,chunkScenery:true,minimapZoom:true,autoRight:true,
- vehicles:true,seatDebug:true,parkTerrainFixes:true,uniqueJumps:true,saveSystem:true,osmMap:true,onlineFreeRoam:true,phoneOnlineRooms:true,splitScreen:true,economy:true,fuelService:true,activities:true,livingWorld:true,
- animatedRider:true,riderPoseSafety:true,riderModel:true,tyreSamples:true,slopes:false,shortcut:true,waypoints:true,resetToRoad:true,sound:true,engineSamples:true,localRadio:true,youtubeRadio:true,ambient:true,timeOfDay:true,personalisation:true,signs:true,
+ vehicles:true,seatDebug:true,parkTerrainFixes:true,uniqueJumps:true,saveSystem:true,osmMap:true,onlineFreeRoam:true,onlineNetworkDebug:true,phoneOnlineRooms:true,splitScreen:true,economy:true,fuelService:true,activities:true,livingWorld:true,
+ animatedRider:true,riderPoseSafety:true,riderModel:true,tyreSamples:true,slopes:false,shortcut:true,waypoints:true,resetToRoad:true,sound:true,engineSamples:true,supraEngineAudio:true,localRadio:true,youtubeRadio:true,ambient:true,timeOfDay:true,personalisation:true,signs:true,
  npcs:true,bikeSelection:true,bestTime:true,ghost:true,collectibles:true,cameraModes:true,
  photoMode:true,slowMotion:true,particles:true,skidMarks:true,speedFov:true,touchControls:true,tiltSteering:true,touchCamera:true,haptics:true,phoneExperience:true,shadows:true,autoQuality:true,phoneQuality:true,backgroundPause:true,batteryFrameLimit:true,howToPlay:true,
- phoneController:true,horn:true,traffic:true,walkMode:true,weather:true,race:true,clipRecording:true,festival:true,
- gamepad:true,garage:true,stuntPark:true,achievements:true,radio:true,settings:true,loadingScreen:true,tutorial:true,language:true,helmetCam:true,drift:true,instantReplay:true,laneLifeV2:true,easterEggs:true,landmarkBoards:true,scoreCard:true,bikeMods:true};
+ phoneController:true,horn:true,traffic:true,walkMode:true,weather:true,race:true,raceHudLayout:true,clipRecording:true,festival:true,
+ gamepad:true,garage:true,stuntPark:true,achievements:true,radio:true,settings:true,loadingScreen:true,tutorial:true,language:true,helmetCam:true,drift:true,instantReplay:true,replayAudio:true,replayHighlights:true,bulletEngineAudio:true,laneLifeV2:true,easterEggs:true,landmarkBoards:true,scoreCard:true,bikeMods:true};
 const SCORE_CARD={width:1080,height:780,photoHeight:460,margin:46,ink:'#fff3d0',paper:'#182723',accent:'#ffd479'};
 const BIKE_MODS={defaultLed:'#ffefd1',flameColor:'#ff7539',flameCore:'#ffe18a',flameMax:.66,
  neonColours:[['','Off'],['#48e6fa','Cyan'],['#d579ff','Violet'],['#ff4f91','Pink'],['#8df04d','Lime']],
@@ -177,7 +177,8 @@ const COLLISION={
  iterations:5,             // multi-obstacle resolution passes per substep
  maxStepDistance:.15       // max metres per substep to prevent high-speed tunneling
 };
-const REPLAY={seconds:10,interval:1/30,slowRate:.55,minFlips:2,orbitRate:.35,distance:5.4,height:2.5};
+const REPLAY={seconds:10,interval:1/30,slowRate:.55,minFlips:2,orbitRate:.35,distance:5.4,height:2.5,
+ highlightSeconds:6,highlightTail:.45,minJumpDistance:4,minDriftPoints:55};
 const AUDIO_MIX={
  assetTimeout:6000,
  radio:{youtubeApi:'https://www.youtube.com/iframe_api',youtubeTimeout:9500,minimumPlayer:200,
@@ -195,14 +196,21 @@ const AUDIO_MIX={
   throttleFilter:1050,rpmFilter:860,exhaustReferenceHz:400,exhaustFilterWeight:.55,harmonicIdle:.28,harmonicLowRev:.55,
   harmonics:[{type:'sawtooth',octave:2,gain:.19},{type:'square',octave:4,gain:.085}],
   brakingFilter:390,brakingSpeed:8,exhaustRevHz:90,coastPopChance:.06,
-  backfireMinRev:.32,backfireGap:[.27,.72],shiftPop:.48,coastPop:.66},
+  backfireMinRev:.32,backfireGap:[.27,.72],shiftPop:.48,coastPop:.66,
+  bike:{pulseGain:.78,throttleFilter:460,rpmFilter:480,shiftPop:.08,coastPop:.10,
+   pulse:{length:.32,attack:.035,spacing:.39,secondGain:.65,bodyCycles:6,bodyGain:.83,edgeCycles:15,edgeGain:.16}}},
  spatial:{splitPan:.52,panDistance:8,referenceDistance:5,falloff:.095,splitGain:.78},
  noise:{seconds:1.6,windGain:.14,windHz:270,windOpenHz:1150,windSpeed:34,skidGain:.32,skidHz:2260,
   skidQ:2.9,skidSpeed:12,steerSlip:.48,brakeSlip:.62,driftSlip:.85,skidThreshold:.18,
-  wetGain:.16,wetHz:4300,boostGain:.40,boostHz:1030,flutterHz:21,flutterGain:.28},
+  wetGain:.16,wetHz:4300},
+ boost:{airGain:.24,startHz:740,endHz:1860,filterQ:.65,spool:.21},
  samples:{idle:'sounds/engine_idle.wav',mid:'sounds/engine_mid.wav',high:'sounds/engine_high.wav',
   tyres:{start:'skid_start',dry:'skid_loop',wet:'skid_wet',gravel:'skid_gravel',hand:'handbrake',chirp:'skid_chirp'},rate:[.8,1.3],filterHz:[650,5100],maxShots:2,wetThreshold:.18,
   skid:'sounds/skid.wav',horn:'sounds/horn.wav',
+  supra:{files:['sounds/supra_idle.wav','sounds/supra_mid.wav','sounds/supra_high.wav'],
+   anchors:[0,.40,.77],sampleHz:[118,162,205],revHz:[61,313],pitch:[.5,1.6],gain:1.05},
+  bullet:{file:'sounds/bullet_engine.wav',pitch:[.86,2.65],gain:1.15},
+  recordedHorn:'sounds/toyota_horn.wav',driftTyre:'sounds/drift_tyre.wav',
   anchors:[.12,.53,.88],pitch:[.63,1.7],engineGain:.62,skidGain:.55,hornGain:.62},
  ambient:{gain:.018,hz:450,barkInterval:17,bellInterval:29,barkEcho:.22},
  duck:{level:.6,hold:.39,attack:.045,fade:.18},
@@ -212,7 +220,7 @@ const AUDIO_MIX={
   pickup:['sine',730,1180,.14,.18,'lowpass'],bark:['sawtooth',165,69,.13,.035,'lowpass'],
   bell:['sine',870,868,1.7,.035,'lowpass'],whistle:['triangle',2650,2850,.28,.09,'bandpass'],pop:['noise',1400,210,.095,.31,'bandpass']
  },
- horn:{tones:[370,497],shape:'triangle',filter:2210,gain:.27,width:.14,gap:.073,attack:.012,release:.024},
+ horn:{notes:[520,650],shape:'triangle',filter:1800,gain:.28,width:.105,gap:.042,attack:.012,release:.034},
  envelopeFloor:.0001
 };
 const TOUCH={buttonSize:56,maxButtonSize:76,steerMin:.5,steerMax:1,deadZone:3,tiltRange:28,
@@ -292,6 +300,8 @@ const TEXT={en:{
  "Lofi Lane": "लोफ़ाई लेन",
  "Desi Beat": "देसी बीट",
  "Midnight Synth": "मिडनाइट सिंथ",
+ "Default": "डिफ़ॉल्ट",
+ "More": "और",
  "Evening": "शाम",
  "Stunt Park": "स्टंट पार्क",
  "Park Best": "पार्क में सर्वश्रेष्ठ",
@@ -517,7 +527,12 @@ const RACE={sendRate:20,prefix:'palwal-race-',interpRate:14,defaultOpponentColor
  waypoints:[[0,-16],[0,230],[0,460],[0,634]]};
 const ONLINE_ROAM={
  maxNameLength:16,roomIdLength:24,positionMargin:50,minY:-10,maxY:120,minSpeed:-50,maxSpeed:120,
- maxPlayers:4,prefix:'palwal-roam-',sendRate:20,interpRate:14,staleMs:12000,
+ maxPlayers:4,prefix:'palwal-roam-',sendRate:20,bufferMs:100,extrapolateMs:120,poseHistory:12,staleMs:2000,
+ timeoutMs:15000,heartbeatMs:2000,silenceMs:10000,retryMs:1500,iceFetchMs:4000,errorLimit:10,rejectionDelayMs:150,
+ collisionRadius:1.25,collisionHeight:1.1,collisionDrag:5,collisionMinSpeed:.8,teleportDistance:20,
+ codeLength:6,codeAlphabet:'ABCDEFGHJKLMNPQRSTUVWXYZ23456789',
+ iceEndpoint:'/.netlify/functions/ice',
+ stunServers:[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302','stun:stun.cloudflare.com:3478']}],
  maxMessageBytes:1024,emoteSeconds:3.2,chatSeconds:4,tagColors:['#ff9f43','#5cc4ff','#7ae582'],
  emotes:[
   {id:'wave',key:'1',icon:'👋',label:'Wave'},
@@ -532,7 +547,7 @@ const ONLINE_ROAM={
   {key:'8',text:'Race?'},
   {key:'9',text:'See you at the Mandir!'}
  ],
- allowedTypes:['hello','welcome','state','emote','chat','leave','roomFull']
+ allowedTypes:['hello','welcome','state','emote','chat','leave','roomFull','updateNeeded','hostLeft','ping','pong','latency']
 };
 const ECONOMY={
  lowFuelPct:15,fuelPerCoin:10,freeRefill:20,refuelRate:25,stopKmh:1,limpKmh:8,limpAccel:2.1,sputterGain:.16,
@@ -570,7 +585,7 @@ const LIVING_WORLD={
  vendors:{stopEveryDist:48,stopSeconds:3.2,bellRadius:20},
  schoolZone:{minZ:372,maxZ:432,limitKmh:30,warnKmh:35,whistleCooldown:3.5}
 };
-const CLIP={maxSeconds:20,fps:30,sliceMs:1000,videoBitsPerSecond:2400000};
+const CLIP={maxSeconds:20,fps:30,sliceMs:1000,videoBitsPerSecond:2400000,audioBitsPerSecond:128000};
 const FESTIVAL={
  modes:['Off','Diwali','Holi','Republic Day'],
  diwaliColors:['#ffbe4d','#ff6e40','#ffd966','#ff4f79'],

@@ -187,8 +187,8 @@ function buildWebGL(){
  const localBounds=new T.Box3(),point=new T.Vector3(),normal=new T.Vector3(),normalMatrix=new T.Matrix3();
  const staticColor=new T.Color(),activeCells=new Map();
  let cellStamp=0;
- function transform(obj,p){
-  obj.position.set(p.x,p.y,p.z);obj.rotation.set(p.rx,p.ry,p.rz);obj.scale.set(p.w,p.h,p.d);obj.updateMatrix();
+ function transform(obj,p,pivot=0){
+  obj.position.set(p.x,p.y-pivot,p.z);obj.rotation.set(p.rx,p.ry,p.rz);obj.scale.set(p.w,p.h,p.d);obj.updateMatrix();
  }
  function addCellMesh(cell,mesh,bounds,cast=false){
   mesh.matrixAutoUpdate=false;mesh.frustumCulled=false;mesh.castShadow=cast;mesh.receiveShadow=true;
@@ -514,7 +514,7 @@ function buildWebGL(){
     ctx.fillStyle='rgba(24,35,31,0.88)';ctx.fillRect(16,10,224,44);
     ctx.strokeStyle=color;ctx.lineWidth=3;ctx.strokeRect(16,10,224,44);
     ctx.fillStyle='#fff4d7';ctx.font='bold 24px Segoe UI,Arial,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-    ctx.fillText(txt.slice(0,16),128,33,204);
+    ctx.fillText(txt.slice(0,32),128,33,204);
     tex.needsUpdate=true;
    }
   };
@@ -713,6 +713,7 @@ function buildWebGL(){
     else if(p.visible!==false){
      if(p.stride)p.actorMesh.rotation.x=p.rx;
      else if(p.isWheel&&a===p2Actor)p.actorMesh.rotation.x=p.rx+p2.spin;
+     else if(a.online&&p.isRider)transform(p.actorMesh,p,a.pivot);
     }
    }
   }

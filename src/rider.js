@@ -189,9 +189,9 @@ function poseRider(s,parts,input,dt,slot,force=false,rest=false){
  }
  if(!rest&&FEATURES.riderPoseSafety&&!mountedPoseValid(parts,seat))poseRider(s,parts,idlePlayerInput,0,slot,true,true);
 }
-function poseWalker(swing,turn){
+function poseWalker(swing,turn,parts=walkerPlayer.parts){
  const bob=Math.abs(swing)*.065;
- for(const p of walkerPlayer.parts){
+ for(const p of parts){
   const side=p.side||0,stride=swing*side,thigh=stride,shin=thigh-Math.max(0,-stride)*.65;
   let x=side*.15,y=.99+bob,z=0,pitch=0;
   if(side){
