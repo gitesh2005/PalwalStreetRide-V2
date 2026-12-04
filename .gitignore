@@ -1,0 +1,3 @@
+verification/
+/music/*
+!/music/README.txt
