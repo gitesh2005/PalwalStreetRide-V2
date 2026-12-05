@@ -203,7 +203,7 @@ function unlockAchievement(id){
  if(!FEATURES.achievements||achievementsUnlocked.has(id))return;
  const item=ACHIEVEMENTS.list.find(a=>a.id===id);if(!item)return;
  achievementsUnlocked.add(id);saveAchievements();
- showToast(tr('Badge: {0}',tr(item.title)),2.6);
+ showToast(tr('Badge: {0}',tr(item.title)),2.6,'success');
  if(gameState.mode==='badges')renderAchievementsPanel();
 }
 function storeSettings(){

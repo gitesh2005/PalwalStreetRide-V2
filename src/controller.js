@@ -1,9 +1,13 @@
 import { Peer } from 'peerjs';
+import { refuelHint } from './fuel-copy.js';
 
 (()=>{
  if(new URLSearchParams(location.search).get('fuelPhone')==='1'){
   const controls=document.getElementById('fuelControls');
   document.getElementById('phoneSettings').before(controls.content);
+  const button=document.querySelector('[data-hold="refuel"]');
+  button.title=refuelHint.touch;
+  button.setAttribute('aria-description',refuelHint.touch);
  }
  const ROOM_PREFIX='palwal-ride-';
  const config={
@@ -161,7 +165,7 @@ import { Peer } from 'peerjs';
  });
 
  // Input state (multi-touch safe using active pointer sets per button).
- const holds={steerL:0,steerR:0,gas:0,brake:0,nitro:0,jump:0,wheelie:0,flipFront:0,flipBack:0,rollL:0,rollR:0};
+ const holds={steerL:0,steerR:0,gas:0,brake:0,nitro:0,jump:0,wheelie:0,flipFront:0,flipBack:0,rollL:0,rollR:0,refuel:0};
  const activePointers=new Map(); // pointerId -> {key, el}
  const queuedActions=[];
 
@@ -192,6 +196,19 @@ import { Peer } from 'peerjs';
   };
   for(const type of ['pointerup','pointercancel','lostpointercapture'])btn.addEventListener(type,release);
  }
+
+ function releaseRefuel(){
+  if(!holds.refuel)return;
+  for(const [pointer,{key,el}] of activePointers){
+   if(key!=='refuel')continue;
+   activePointers.delete(pointer);
+   el.classList.remove('active');
+  }
+  syncHoldCounts();
+  sendInputNow();
+ }
+ window.addEventListener('blur',releaseRefuel);
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseRefuel();});
 
  for(const btn of document.querySelectorAll('[data-action]')){
   btn.addEventListener('pointerdown',e=>{
@@ -464,6 +481,7 @@ import { Peer } from 'peerjs';
    flipBack:holds.flipBack,
    rollL:holds.rollL,
    rollR:holds.rollR,
+   refuel:holds.refuel===1,
    actions
   };
  }

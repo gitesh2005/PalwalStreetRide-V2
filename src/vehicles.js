@@ -14,6 +14,7 @@ import {
 import {
  isTwoPlayer, raceNames,
 } from './multiplayer.js';
+import { resetReplay } from './replay.js';
 import {
  poseRider, poseWalker, setWalkVisuals, walkerPlayer,
 } from './rider.js';
@@ -359,7 +360,7 @@ function beginEnterVehicle(target){
  if(distance&&(!walkSpotClear(x,z)||!walkPathClear(gameState.walkX,gameState.walkZ,x,z))){
   showToast('Move to a clear side of the vehicle');return;
  }
- clearInput();gameState.velocity=0;gameState.walkPhase=0;
+ resetReplay();clearInput();gameState.velocity=0;gameState.walkPhase=0;
  p1.mountAnim={target,fromX:gameState.walkX,fromZ:gameState.walkZ,x,z,elapsed:0};
 }
 function finishEnterVehicle(targetV){
@@ -394,26 +395,40 @@ function handleVehicleToggle(slot=1){
  }
  toggleWalk();
 }
+function vehicleToBoard(){
+ const own=p1.activeVehicle,x=gameState.walkX,z=gameState.walkZ;
+ return nearestParkedVehicle(x,z)||
+  (own?.visible&&!own.occupied&&Math.hypot(x-own.x,z-own.z)<=WALK.exitLimit?own:null);
+}
+function canBoardWithoutParkedVehicle(){
+ return !FEATURES.vehicles&&Math.hypot(gameState.walkX-gameState.posX,gameState.walkZ-gameState.posZ)<=WALK.boardDistance;
+}
+export function phoneVehicleAction(){
+ if(!FEATURES.walkMode||p1.mountAnim||gameState.stunt.air||gameState.stunt.crash)return null;
+ if(!gameState.walking)return 'exit';
+ return vehicleToBoard()||canBoardWithoutParkedVehicle()?'enter':null;
+}
 function toggleWalk(){
  if(!FEATURES.walkMode||gameState.mode!=='ride'||p1.mountAnim||gameState.stunt.air||gameState.stunt.crash)return;
  if(gameState.walking){
-  const own=p1.activeVehicle,near=nearestParkedVehicle(gameState.walkX,gameState.walkZ)||
-   (own?.visible&&!own.occupied&&Math.hypot(gameState.walkX-own.x,gameState.walkZ-own.z)<=WALK.exitLimit?own:null);
+  const near=vehicleToBoard();
   if(near)beginEnterVehicle(near);
-  else if(!FEATURES.vehicles&&Math.hypot(gameState.walkX-gameState.posX,gameState.walkZ-gameState.posZ)<=WALK.boardDistance){
+  else if(canBoardWithoutParkedVehicle()){
+   resetReplay();
    gameState.walking=false;poseRider(p1,bike,idlePlayerInput,0,1,true,true);setWalkVisuals();beginWalkCameraBlend();
   }else showToast('Move closer to your vehicle to board');
   return;
  }
  const spot=dismountSpot();
  if(!spot){showToast('No clear space to get off');return;}
+ resetReplay();
  clearInput();gameState.velocity=gameState.steer=gameState.lean=gameState.driftSlip=0;gameState.stunt.pitch=gameState.stunt.roll=gameState.stunt.yaw=0;gameState.p1Boosting=false;
  leaveCurrentVehicleParked();
  p1.pose=null;p1.riderPoseDt=0;
  gameState.walking=true;gameState.walkX=spot.x;gameState.walkZ=spot.z;gameState.walkYaw=gameState.heading;gameState.walkPhase=0;
  poseWalker(0,0);updateWalkerRoot();setWalkVisuals();
  beginWalkCameraBlend();
- showToast(isPhoneLayout()?'Walking · tap Walk near a vehicle to ride':tr('Walking — press {0} near vehicle to ride',currentKey('KeyE')));
+ showToast(isPhoneLayout()?(FEATURES.phoneContextAction?'Walking · tap Enter near a vehicle to ride':'Walking · tap Walk near a vehicle to ride'):tr('Walking — press {0} near vehicle to ride',currentKey('KeyE')));
 }
 function applyGarageLoadout(syncPickers=true){
  const col=SHOP.colours.find(x=>x.id===garageData.selected.colour)||SHOP.colours[0];

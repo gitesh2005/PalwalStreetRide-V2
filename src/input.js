@@ -15,7 +15,7 @@ import {
  resetPerfWindow, updatePerfStats,
 } from './perf.js';
 import {
- endReplay, saveClip, saveReplayClip, startReplay,
+ endReplay, playReplayOffer, saveClip, saveReplayClip,
 } from './replay.js';
 import {
  poseRider,
@@ -289,7 +289,7 @@ function bindControls(){
   if(gameState.mode==='shop'){if(code==='Escape')closeStationShop();return;}
   if(code==='Escape'&&gameState.mode==='replay'){endReplay();return;}
   if(code==='KeyR'&&gameState.mode==='replay'&&!e.repeat){saveReplayClip();return;}
-  if(code==='KeyY'&&!e.repeat){startReplay();return;}
+  if(code==='KeyY'&&!e.repeat){playReplayOffer();return;}
   if(!e.repeat&&code==='KeyK'&&FEATURES.radio&&['ride','pause','setup'].includes(gameState.mode)&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){e.preventDefault();cycleRadio(e.shiftKey?-1:1);return;}
   if(!e.repeat&&code==='KeyM'&&(FEATURES.sound||FEATURES.radio)&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){toggleMute();return;}
   if(gameState.mode==='setup')return;

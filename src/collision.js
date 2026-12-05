@@ -11,6 +11,7 @@ import {
 import {
  isTwoPlayer,
 } from './multiplayer.js';
+import { resetReplay } from './replay.js';
 import {
  playerX, playerYaw, playerZ, walkerPlayer,
 } from './rider.js';
@@ -162,6 +163,7 @@ function resetToRoad(slot=1){
   best=distance;bx=rx;bz=rz;headingOnRoad=h2;
  }
  if(!Number.isFinite(best))return;
+ if(!isP2)resetReplay();
  if(!isP2&&gameState.walking){gameState.walkX=bx;gameState.walkZ=bz;gameState.walkYaw=headingOnRoad;}
  else{
   const {total,best:bestTrick,driftBank:bank}=s.stunt;

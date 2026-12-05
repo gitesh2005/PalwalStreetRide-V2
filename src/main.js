@@ -52,6 +52,7 @@ import {
 import { gameState } from './state.js';
 import { setupPhoneExperience } from './phone.js';
 import { setupPhoneUI } from './phone-ui.js';
+import { setupNotifications } from './notifications.js';
 import { setupInstall } from './install.js';
 
 function initGameWorld(){
@@ -115,6 +116,7 @@ function startGame(){
  setupPhoneExperience();
  setupInstall();
  setupPhoneUI();
+ setupNotifications();
  setupResults();
  bindControls();
  setupCollision();

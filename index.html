@@ -126,11 +126,16 @@ html,body{height:100dvh;overscroll-behavior:none}.world,#fallback,#hud{touch-act
 #keySettings button{min-width:58px}
 @media(min-width:460px){#keySettings{grid-template-columns:1fr 1fr;column-gap:14px}}
 #loadingProgress{width:100%;accent-color:#ffd479}
-#replayOffer,#replayControls{top:auto;bottom:78px;max-width:94vw}
+#hud #replayOffer{display:flex;align-items:center;gap:2px;top:calc(max(16px,var(--safe-top)) + 40px);bottom:auto;max-width:94vw;padding:0 2px;opacity:1}
+#hud #replayOffer.is-fading{opacity:0;transition:opacity var(--replay-prompt-fade) ease-out}
+#replayOffer button{border:0;background:none;color:inherit;padding:4px 7px;font:inherit;letter-spacing:inherit;pointer-events:auto;cursor:pointer}
+#replayOffer #dismissReplayOffer{font:700 17px/1 system-ui;min-width:30px;min-height:30px}
+@media(prefers-reduced-motion:reduce){#hud #replayOffer.is-fading{transition:none}}
+#replayControls{top:auto;bottom:78px;max-width:94vw}
 #replayControls button{border:0;border-radius:4px;padding:5px 8px;background:#ffd479;color:#202b28}
 #replayControls button:disabled{opacity:.55;cursor:default}
 .is-replaying #hud > :is(.topbar,.mapbox,.controls,.speed,.touch,.race-hud,.fuel-service,.fuel-marker){display:none}
-@media(pointer:coarse),(max-width:740px){#replayOffer,#replayControls{bottom:140px}}
+@media(pointer:coarse),(max-width:740px){#replayControls{bottom:140px}}
 #tutorialTip{position:fixed;z-index:6;top:28%;left:50%;transform:translateX(-50%);background:#202b28ee;color:#fff2cf;border:1px solid #ffd479;padding:12px;border-radius:6px;text-align:center;max-width:90vw}
 #perfStats{position:fixed;left:5vw;z-index:26;background:#202b28ed;color:#fff2cf;padding:6px 9px;border-radius:4px;font:700 13px Consolas,monospace;pointer-events:none}
 .waypoint{position:absolute;top:32%;left:50%;transform:translateX(-50%);text-align:center;white-space:nowrap;color:#fff2cd;font:700 13px Consolas,monospace;text-shadow:0 2px 4px #17241e;pointer-events:none}
@@ -246,6 +251,7 @@ html,body{height:100dvh;overscroll-behavior:none}.world,#fallback,#hud{touch-act
 #tutorialIntro{max-width:400px;margin:8px 0;line-height:1.4}
 </style>
 <link rel="stylesheet" href="/src/phone-ui.css">
+<link rel="stylesheet" href="/src/notifications.css">
 </head><body>
 <div id="loadingScreen" class="settings-layer" hidden><div class="card"><h1>Loading textures…</h1><progress id="loadingProgress" max="1" value="0"></progress></div></div>
 <div id="settingsScreen" class="settings-layer" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden><div class="card"><h1 id="settingsTitle" tabindex="-1">Settings</h1><div id="settingsFields"></div><div id="keySettings"></div><p id="settingsAttribution" class="tiny gold" style="text-align:center;margin:8px 0 4px">Map data &copy; OpenStreetMap contributors</p><div class="btn-row"><button id="resetKeys">Reset to default</button><button id="replayTutorial">Replay tutorial</button><button id="networkSettings" type="button" hidden>Network</button><button id="closeSettings">Back</button></div></div></div>
@@ -275,9 +281,11 @@ html,body{height:100dvh;overscroll-behavior:none}.world,#fallback,#hud{touch-act
 <div class="stunts"><span class="stunt-totals"><span id="score">0 PTS</span> &middot; BEST <span id="best">0</span></span><b id="trick"></b><span id="bestTime"></span><span id="pickups"></span><span id="parkBest"></span><b id="careful"></b><b id="driftScore" hidden></b></div>
 </div>
 </div>
-<div id="replayControls" class="hud-toast" style="pointer-events:auto" hidden><strong>Instant replay</strong> <button id="saveReplay">Save replay clip</button> <button id="exitReplay">Exit replay</button></div>
-<button id="replayOffer" class="hud-toast" style="pointer-events:auto" hidden><span class="desktop-ui-only">Press Y to watch replay</span><span class="phone-ui-only">Watch replay</span></button>
+<div id="replayControls" class="hud-toast" style="pointer-events:auto" hidden><strong>Instant replay</strong> <button id="saveReplay">Save replay clip</button> <button id="exitReplay">Skip</button></div>
+<div id="replayOffer" class="hud-toast" hidden><button type="button" id="playReplayOffer"><span class="desktop-ui-only">Press Y to watch replay</span><span class="phone-ui-only">Watch replay</span></button><button type="button" id="dismissReplayOffer" aria-label="Dismiss replay prompt">×</button></div>
 <div id="hudToast" class="hud-toast" hidden></div>
+<div id="notificationArea" aria-live="polite" aria-relevant="additions text"></div>
+<span id="crashFlash" hidden></span>
 <div id="activityHud" class="activity-hud" hidden><span id="activityText"></span><button type="button" id="cancelActivityBtn">Cancel</button></div>
 <div id="contextPrompt" class="context-prompt" hidden><button type="button" id="contextPromptBtn"></button></div>
 <div class="waypoint" id="waypoint1" hidden><b aria-hidden="true">▲</b><span></span></div>
@@ -293,6 +301,7 @@ html,body{height:100dvh;overscroll-behavior:none}.world,#fallback,#hud{touch-act
 <div id="raceCount2" class="race-count" hidden></div>
 <div class="speed"><strong id="speed">00</strong><small>KM/H</small><label class="nitro">N &middot; NITRO <progress id="nitro" max="1" value="1" aria-label="Nitro"></progress></label><div id="fuelWrap" class="fuel-row"><span>FUEL</span><progress id="fuelBar" max="100" value="100" aria-label="Fuel"></progress><span id="fuelPct">100%</span></div><div class="ticks"></div></div>
 <div class="touch">
+ <button id="phoneContextAction" class="phone-ui-only" type="button" hidden><span aria-hidden="true"></span><span></span><span class="context-fuel-status" aria-hidden="true" hidden></span><progress max="1" value="0" aria-label="Refuel progress" hidden></progress></button>
  <section class="phone-ui-only" id="phoneStuntPanel" aria-label="Stunt controls"></section>
  <div class="touch-steer"><button id="touchLeft" data-key="KeyA" aria-label="Steer left">&#9664;</button><button id="touchRight" data-key="KeyD" aria-label="Steer right">&#9654;</button><div id="walkStick" class="walk-stick" hidden aria-label="Walk movement stick"><div id="walkKnob" class="knob"></div></div></div>
  <div class="touch-drive"><button data-key="KeyB" aria-label="Handbrake"><span class="desktop-ui-only">Handbrake</span><span class="phone-ui-only">H. Brake</span></button><button data-key="Space">Jump</button><button data-key="KeyN">Nitro</button><button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>

@@ -12,7 +12,7 @@ import {
  clearInput, localPressed,
 } from './input.js';
 import {
- endReplay,
+ dismissReplayPrompt, endReplay,
 } from './replay.js';
 import {
  restoreVehicleFuel, snapshotVehicleFuel, unlockAchievement,
@@ -81,6 +81,7 @@ function setupPhoneSlots(){
 function resetPhoneSlotInputs(slot){
  slot.steer=slot.gas=slot.brake=slot.nitro=slot.jump=slot.wheelie=slot.flipFront=slot.flipBack=slot.rollL=slot.rollR=0;
  slot.prevJump=false;
+ if(fuelStates?.[slot.num])fuelStates[slot.num].phone=false;
 }
 function resetPhoneInputs(){resetPhoneSlotInputs(phoneSlots[1]);resetPhoneSlotInputs(phoneSlots[2]);}
 function phoneSlotActive(slotNum){return FEATURES.phoneController&&PHONE_CONTROLLER.enabled&&phoneSlots[slotNum].connected;}
@@ -134,7 +135,7 @@ function syncSplitHud(){
   placeRideTools(soloRace);
  }
  for(const id of ['viewMode','photoButton'])byId(id).disabled=split;
- if(split)byId('replayOffer').hidden=true;
+ if(split)dismissReplayPrompt();
  for(const id of ['splitDivider','p1Hud','p2Hud','mapLegend'])byId(id).hidden=!split;
  byId('routeBox').hidden=!inRace;
  byId('routeP1').hidden=!inRace||!split;
@@ -557,6 +558,7 @@ function ensurePhonePeer(){
      slot.gas=msg.gas?1:0;slot.brake=msg.brake?1:0;slot.nitro=msg.nitro?1:0;slot.jump=msg.jump?1:0;
      slot.wheelie=msg.wheelie?1:0;slot.flipFront=msg.flipFront?1:0;slot.flipBack=msg.flipBack?1:0;
      slot.rollL=msg.rollL?1:0;slot.rollR=msg.rollR?1:0;
+     if(fuelServiceEnabled()&&typeof msg.refuel==='boolean')fuelStates[slot.num].phone=gameState.mode==='ride'&&msg.refuel;
      if(slot.jump&&!slot.prevJump&&gameState.mode==='ride'&&(!isTwoPlayer()||gameState.countdown<=0)){
       if(slot.num===1&&!gameState.walking){unlockEngine();gameState.jumpQueued=true;}
       else if(slot.num===2){unlockEngine();p2.jumpQueued=true;}

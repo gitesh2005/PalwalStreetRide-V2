@@ -18,7 +18,7 @@ import {
  ghost, isTwoPlayer, sendPhoneEvent,
 } from './multiplayer.js';
 import {
- angleMix,
+ angleMix, dismissReplayPrompt,
 } from './replay.js';
 import {
  playerX, playerZ, quality, walkerHelmet, walkerPlayer,
@@ -35,10 +35,12 @@ import {
  currentKey, dialog, rebuildMinimapPaths, renderTutorial, resume, setupRide, showToast,
 } from './ui.js';
 import {
- applyGarageLoadout, trafficActors, walkCameraBlocked, worldVehicles,
+ applyGarageLoadout, phoneVehicleAction, toggleWalk, trafficActors, walkCameraBlocked, worldVehicles,
 } from './vehicles.js';
 import { gameState } from './state.js';
-import { isPhoneLayout } from './phone-ui.js';
+import { isPhoneLayout, phoneContextEnabled, setupPhoneContextAction, updatePhoneContextAction } from './phone-ui.js';
+import { refuelHint } from './fuel-copy.js';
+import { notify, setSchoolNotification } from './notifications.js';
 
 let
  coins, dust, grassPool, mudPool, smoke, marks, rainPool, splashPool, smokeWait, dustCursor,
@@ -1153,15 +1155,16 @@ function advanceLaneLife(dt){
 function checkLaneContact(s,riding){
  if(!riding||s.stunt.crash)return;
  if(cricketBall?.visible&&!ballCooldown&&s.stunt.height<.3&&Math.abs(s.velocity)>1&&laneNear(cricketBall.x,cricketBall.z,s,LANE_LIFE.ballContact)){
-  s.velocity*=LANE_LIFE.ballSlow;ballCooldown=LANE_LIFE.ballCooldown;gameState.notice=LIFE.notice;showToast('Careful!');
+  s.velocity*=LANE_LIFE.ballSlow;ballCooldown=LANE_LIFE.ballCooldown;gameState.notice=LIFE.notice;
+  showToast('Careful!',undefined,'warning','careful');
  }
  if(secretCoin?.visible&&laneNear(secretCoin.x,secretCoin.z,s,EASTER_EGGS.coin.radius)&&Math.abs(.95+s.stunt.height-secretCoin.y)<EASTER_EGGS.coin.radius){
   secretFound=true;secretCoin.visible=false;settingsSave(EASTER_EGGS.key,true);
   if(FEATURES.garage){
    if(!garageData.unlocked.includes(EASTER_EGGS.item.id))garageData.unlocked.push(EASTER_EGGS.item.id);
-   saveGarage();showToast('Hidden Gold unlocked in Garage');
+   saveGarage();showToast('Hidden Gold unlocked in Garage',undefined,'success');
   }else{
-   achievementsUnlocked.add(EASTER_EGGS.badge.id);saveAchievements();showToast('Hidden Gold badge unlocked');
+   achievementsUnlocked.add(EASTER_EGGS.badge.id);saveAchievements();showToast('Hidden Gold badge unlocked',undefined,'success');
   }
   effect('pickup');sendPhoneEvent('coin',s===p1?1:2);
  }
@@ -1351,6 +1354,7 @@ function updateExtras(dt){
    if(typeof addCoins==='function')addCoins(1);
    if(coins.length&&gameState.pickups+(isTwoPlayer()?p2.coins:0)>=coins.length&&typeof unlockAchievement==='function')unlockAchievement('coin_sweep');
    effect('pickup');sendPhoneEvent('coin',1);
+   if(FEATURES.notifications)notify('coin',tr('+1 coin'),'success');
   }
   else if(isTwoPlayer()&&started&&p2.finishTime===null&&!p2.stunt.crash&&Math.hypot(p2.x-a.x,p2.z-a.z,roadHeight(p2.x,p2.z)+p2.stunt.height+.85-a.y)<EXTRAS.pickupRadius){
    a.visible=false;
@@ -1359,13 +1363,14 @@ function updateExtras(dt){
    p2.coins++;if(typeof addCoins==='function')addCoins(1);
    if(coins.length&&p2.coins+gameState.pickups>=coins.length&&typeof unlockAchievement==='function')unlockAchievement('coin_sweep');
    effect('pickup');sendPhoneEvent('coin',2);
+   if(FEATURES.notifications)notify('coinP2',tr('P2 · +1 coin'),'success');
   }
  }
  if(FEATURES.saveSystem&&dt>0){
   for(const lm of SAVE_CONFIG.landmarks){
    if(!progressState.landmarks.has(lm.id)&&Math.hypot(px-lm.x,pz-lm.z)<=lm.radius){
     progressState.landmarks.add(lm.id);
-    if(started)showToast(tr('Landmark discovered: {0}',tr(lm.name)),2.2);
+    if(started)showToast(tr('Landmark discovered: {0}',tr(lm.name)),2.2,'success');
    }
   }
  }
@@ -1535,11 +1540,14 @@ function exitPhoto(){
 }
 function cycleView(){
  if(isTwoPlayer()||!FEATURES.cameraModes||gameState.mode!=='ride')return;
- cameraMode=(cameraMode+1)%(FEATURES.helmetCam?4:3);updateViewLabel();follow(1);gameState.renderWorld();
+ cameraMode=(cameraMode+1)%(FEATURES.helmetCam?4:3);
+ if(cameraMode===0)dismissReplayPrompt();
+ updateViewLabel();follow(1);gameState.renderWorld();
 }
 function updateViewLabel(){byId('viewMode').textContent=tr(['Chase','Close','Side','Helmet cam'][cameraMode]);}
 function setHelmetCam(enabled){
  if(isTwoPlayer()||!FEATURES.helmetCam||gameState.mode!=='ride')return;
+ if(!enabled&&cameraMode!==0)dismissReplayPrompt();
  cameraMode=enabled?HELMET_CAM.mode:0;updateViewLabel();
  follow(1);gameState.renderWorld();
 }
@@ -1719,7 +1727,7 @@ function positionFuelMarkers(c,fov,x,width,height,slot){
 }
 // Phase D: Economy (fuel + shops), Side Activities, and Living World
 let activeStation=null,nearbyStation=null,nearbyActivity=null,activeActivity=null;
-let shopReturnMode='ride',currentShopKind='',schoolZoneWarnCd=0,activePowerCutBlock=-1;
+let shopReturnMode='ride',currentShopKind='',schoolInside=false,nextSchoolWhistle=0,activePowerCutBlock=-1;
 function playerBlockId(){
  const b=Math.floor(Math.max(0,playerZ())/LIVING_WORLD.powerCut.blockLength);
  return b%LIVING_WORLD.powerCut.blockCount;
@@ -1731,15 +1739,22 @@ function setupFuelAndActivities(){
  fuelStates=[null,...[1,2].map(slot=>{
   const panel=byId('fuelService'+slot);
   return {panel,arrow:panel.querySelector('b'),text:panel.querySelector('span'),bar:panel.querySelector('progress'),
-   delivery:panel.querySelector('button'),guide:true,freeUsed:false,held:false,phone:false,work:0,target:null,pump:null};
+   delivery:panel.querySelector('button'),guide:true,freeUsed:false,held:false,phone:false,touchHeld:false,
+   canRefuel:false,refuelShortfall:false,filling:false,work:0,target:null,pump:null,lowKind:''};
  })];
  for(let slot=1;slot<=2;slot++)fuelStates[slot].delivery.onclick=()=>callFuelDelivery(slot);
  window.addEventListener('blur',()=>{fuelStates[1].held=false;});
  {const cb=byId('cancelActivityBtn');if(cb)cb.onclick=()=>cancelActivity(true);}
  {const pb=byId('contextPromptBtn');if(pb)pb.onclick=handleContextAction;}
+ const localFuel=fuelStates[1];
+ setupPhoneContextAction(()=>{localFuel.touchHeld=true;},()=>{localFuel.touchHeld=false;},action=>{
+  if(gameState.mode!=='ride')return;
+  if(action==='shop')handleContextAction();
+  else if(action===phoneVehicleAction())toggleWalk();
+ });
  window.__phaseDTest={
   openStationShop,closeStationShop,startActivity,cancelActivity,updateEconomy,updateActivities,updateLivingWorld,
-  getState:()=>({nearbyStation,nearbyActivity,activeActivity,activePowerCutBlock,schoolZoneWarnCd})
+  getState:()=>({nearbyStation,nearbyActivity,activeActivity,activePowerCutBlock,schoolZoneWarnCd:Math.max(0,(nextSchoolWhistle-performance.now())/1000)})
  };
 }
 function fuelVehicle(slot){
@@ -1781,17 +1796,20 @@ function updateFuelService(dt){
  const now=Date.now(),d=ECONOMY.delivery;
  for(const v of worldVehicles)if(v.deliveryAt&&v.deliveryAt<=now){
   v.deliveryAt=0;setFuel(v,v.fuel+d.fuel);storeFuelChange();
-  showToast('Fuel delivery arrived · +'+d.fuel+'%');
+  showToast('Fuel delivery arrived · +'+d.fuel+'%',undefined,'success');
  }
  for(let slot=1;slot<=2;slot++){
   const state=fuelStates[slot],s=slot===1?p1:p2,v=fuelVehicle(slot);
-  if(!v||(slot===2&&!isTwoPlayer())){state.panel.hidden=true;state.phone=false;state.work=0;continue;}
+  if(!v||(slot===2&&!isTwoPlayer())){
+   state.panel.hidden=true;state.phone=false;state.canRefuel=state.refuelShortfall=state.filling=false;state.work=0;state.lowKind='';
+   continue;
+  }
   const x=slot===1?playerX():s.x,z=slot===1?playerZ():s.z;
   const pump=(slot===2||!gameState.walking)?nearestFuelPump(x,z,true):null;
   const nearest=nearestFuelPump(x,z),stopped=Math.abs(s.velocity)*3.6<=ECONOMY.stopKmh&&!s.stunt.air&&!s.stunt.crash;
   const free=pump?.free&&!state.freeUsed&&v.fuel<=100-ECONOMY.freeRefill;
   const amount=Math.min(100-v.fuel,free?ECONOMY.freeRefill:ECONOMY.fuelPerCoin);
-  const armed=state.held||state.phone;
+  const armed=state.held||state.phone||state.touchHeld;
   if(state.target!==v||state.pump!==pump){state.work=0;state.target=v;state.pump=pump;}
   const filling=armed&&pump&&stopped&&amount>0&&(free||garageData.coins>0);
   if(filling){
@@ -1802,7 +1820,22 @@ function updateFuelService(dt){
     if(slot===1)effect('pickup');
    }
   }else{state.work=0;state.phone=false;}
+  const ready=Boolean(pump&&stopped&&v.fuel<100);
+  const freeRemaining=pump?.free&&!state.freeUsed&&v.fuel<=100-ECONOMY.freeRefill?ECONOMY.freeRefill:0;
+  state.canRefuel=ready&&(garageData.coins>0||freeRemaining>0);
+  state.refuelShortfall=ready&&100-v.fuel-freeRemaining>garageData.coins*ECONOMY.fuelPerCoin;
+  state.filling=Boolean(filling);
+  state.panel.classList.toggle('at-fuel-pump',Boolean(pump));
   const low=v.fuel<=ECONOMY.lowFuelPct,guiding=state.guide&&low&&nearest;
+  if(FEATURES.notifications){
+   const kind=!low||pump?'':v.fuel<=0?'outOfFuel':'lowFuel';
+   if(kind&&state.lowKind!==kind){
+    const message=kind==='outOfFuel'?'Out of fuel - walk or limp to a pump':'Low fuel · '+Math.floor(v.fuel)+'%';
+    const id=slot===1?kind:kind+'P2';
+    notify(id,slot===1?message:'P2 · '+message,kind==='outOfFuel'?'danger':'warning');
+   }
+   state.lowKind=kind;
+  }
   state.panel.hidden=!(low||pump||v.deliveryAt);
   if(state.panel.hidden)continue;
   const distance=nearest?Math.round(Math.hypot(x-nearest.bayX,z-nearest.bayZ)):0;
@@ -1813,9 +1846,12 @@ function updateFuelService(dt){
    if(garageData.coins>0)text+=' · '+garageData.coins+' coins available';
    if(v.fuel>=100)text+=' · Full';
    else if(!stopped)text+=' · Stop to refuel';
-   else if(!free&&garageData.coins===0)text+=' · No coins';
-   else text+=(slot===1?' · Hold '+currentKey('KeyE'):' · Press Refuel on phone')+(free?' · Free '+ECONOMY.freeRefill+'% available':'');
-  }else if(low)text=(v.fuel<=0?'Out of fuel - walk or limp to the nearest pump, or switch to the bicycle':'Low fuel · '+Math.floor(v.fuel)+'%')+destination;
+   else if(!free&&garageData.coins===0)text+=' · '+(slot===1&&isPhoneLayout()&&FEATURES.phoneContextAction?refuelHint.shortfall:'No coins');
+   else{
+    const hint=slot===2||(isPhoneLayout()&&FEATURES.phoneContextAction)?refuelHint.touch:refuelHint.keyboard(currentKey('KeyE'));
+    text+=' · '+hint+(free?' · Free '+ECONOMY.freeRefill+'% available':'');
+   }
+  }else if(low&&!FEATURES.notifications)text=(v.fuel<=0?'Out of fuel - walk or limp to the nearest pump, or switch to the bicycle':'Low fuel · '+Math.floor(v.fuel)+'%')+destination;
   if(v.deliveryAt)text+=(text?' · ':'')+'Delivery in '+Math.ceil((v.deliveryAt-now)/1000)+' s';
   if(state.text.textContent!==text)state.text.textContent=text;
   state.arrow.hidden=!guiding;
@@ -1906,6 +1942,7 @@ function renderStationShop(kind){
 }
 function openStationShop(st){
  if(!FEATURES.economy||!st||gameState.mode!=='ride')return;
+ dismissReplayPrompt();
  shopReturnMode=gameState.mode;gameState.mode='shop';currentShopKind=st.kind;clearInput();updateEngine();
  byId('setup').hidden=true;byId('helpText').hidden=true;byId('garagePanel').hidden=true;byId('achievementsPanel').hidden=true;
  byId('phonePanel').hidden=true;byId('racePanel').hidden=true;byId('onlinePanel').hidden=true;
@@ -2020,10 +2057,19 @@ function updateActivities(dt){
 function syncContextPrompt(){
  const wrap=byId('contextPrompt'),btn=byId('contextPromptBtn');
  if(!wrap||!btn)return;
+ const riding=gameState.mode==='ride',shop=riding&&gameState.gameMode!=='race'&&nearbyStation;
+ const phoneContext=riding&&phoneContextEnabled();
+ let action=null;
+ if(phoneContext){
+  const fuel=fuelStates[1];
+  action=fuel.canRefuel?'refuel':shop?'shop':isTwoPlayer()?null:phoneVehicleAction();
+  if(!action&&fuel.refuelShortfall)action='refuelUnavailable';
+  updatePhoneContextAction(action,fuel.filling,fuel.bar.value,fuel.refuelShortfall);
+ }else updatePhoneContextAction(null);
  if(gameState.mode!=='ride'||gameState.gameMode==='race'){wrap.hidden=true;return;}
  if(nearbyStation){
-  wrap.hidden=false;
-  btn.textContent=isPhoneLayout()?nearbyStation.name:'Press G · '+nearbyStation.name;
+  wrap.hidden=phoneContext;
+  if(!phoneContext)btn.textContent=isPhoneLayout()?nearbyStation.name:'Press G · '+nearbyStation.name;
  }else if(nearbyActivity&&!activeActivity){
   wrap.hidden=false;
   btn.textContent=(isPhoneLayout()?'Start ':'Press G · Start ')+nearbyActivity.spec.label;
@@ -2046,15 +2092,17 @@ function updateLivingWorld(dt){
   if(inCut){lHud.textContent='Night power cut · Block '+(activePowerCutBlock+1)+' (generators active)';lHud.hidden=false;}
   else lHud.hidden=true;
  }
- // 2. School zone friendly speed limit whistle (no pursuit or damage)
- schoolZoneWarnCd=Math.max(0,schoolZoneWarnCd-dt);
- if(!gameState.walking&&gameState.mode==='ride'){
-  const pz=playerZ(),kmh=Math.abs(gameState.velocity)*3.6;
-  if(pz>=LIVING_WORLD.schoolZone.minZ&&pz<=LIVING_WORLD.schoolZone.maxZ&&kmh>LIVING_WORLD.schoolZone.warnKmh&&schoolZoneWarnCd<=0){
-   schoolZoneWarnCd=LIVING_WORLD.schoolZone.whistleCooldown;
-   effect('whistle');
-   showToast('School Zone! Slow down ('+LIVING_WORLD.schoolZone.limitKmh+' km/h)',2.2);
-  }
+ const zone=LIVING_WORLD.schoolZone,pz=playerZ(),kmh=gameState.walking?0:Math.abs(gameState.velocity)*3.6;
+ const inside=pz>=zone.minZ&&pz<=zone.maxZ;
+ if(FEATURES.notifications){
+  if(inside&&!schoolInside)notify('schoolEntry','School zone - please slow down','warning');
+  setSchoolNotification(inside,zone.limitKmh,kmh>=zone.dangerKmh?'danger':kmh>zone.limitKmh?'warning':'info');
+ }
+ schoolInside=inside;
+ if(inside&&kmh>zone.warnKmh&&performance.now()>=nextSchoolWhistle){
+  nextSchoolWhistle=performance.now()+zone.whistleCooldown*1000;
+  effect('whistle');
+  if(!FEATURES.notifications)showToast('School Zone! Slow down ('+zone.limitKmh+' km/h)',2.2);
  }
 }
 export {

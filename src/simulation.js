@@ -22,7 +22,7 @@ import {
 } from './perf.js';
 import {
  endReplay, hasReplayHighlight, replayCapacity, replayCount, replayRing, replayTake, replayWidth,
- replayWrite, requestReplay, resetReplay, sampleReplay, startReplay,
+ replayWrite, requestReplay, resetReplay, sampleReplay, startReplay, updateReplayPrompt,
 } from './replay.js';
 import {
  moveWalker, playerX, playerYaw, playerZ, poseRider, quality, setWalkVisuals,
@@ -237,6 +237,7 @@ function bankTrickFor(s){
   s.stunt.message=[...s.stunt.tricks].map(([name,n])=>tr(name)+(n>1?' x'+n:'')).join(' + ')+' +'+points;
   s.stunt.messageTime=cfg.messageSeconds;
   if(s===p1){
+   if(FEATURES.notifications)showToast(s.stunt.message,undefined,'success','stunt');
    if(inStuntPark(s.x,s.z)&&points>gameState.parkBestCombo){
     gameState.parkBestCombo=points;
     try{localStorage.setItem(STUNT_PARK.storageKey,String(gameState.parkBestCombo));}catch{}
@@ -350,9 +351,9 @@ function steppedAirFor(s,inp,dt,slot=1){
     if(firstTime){
      progressState.jumps.add(j.id);
      if(typeof addCoins==='function')addCoins(SAVE_CONFIG.jumpBonusCoins);
-     showToast(tr('Unique Stunt Jump {0}/{1}',progressState.jumps.size,JUMPS.length)+' (+'+SAVE_CONFIG.jumpBonusCoins+' '+tr('Coins')+')',3.0);
+     showToast(tr('Unique Stunt Jump {0}/{1}',progressState.jumps.size,JUMPS.length)+' (+'+SAVE_CONFIG.jumpBonusCoins+' '+tr('Coins')+')',3.0,'success','uniqueJump');
      saveProgress();
-    }else showToast(tr(j.name)+' · '+Math.round(jumpDist)+'m',1.8);
+    }else showToast(tr(j.name)+' · '+Math.round(jumpDist)+'m',1.8,'success','jump');
     if(firstTime&&gameState.mode==='ride')triggerJumpSlowReplay();
    }
   }
@@ -524,6 +525,7 @@ function moveBikeFor(s,inp,dt,clockRate,slot=1){
   s.stunt.height=Math.max(0,s.stunt.height-cfg.gravity*dt);
   if(!s.stunt.crash){
    if(!legal(s.x,s.z,s.heading)){
+    if(s===p1)resetReplay();
     const free=findNearestFreeSpot(s.x,s.z,s.heading,1,10,1);
     if(free){s.x=free[0];s.z=free[1];}
     else{[s.x,s.z,s.heading]=s.stunt.safe;}
@@ -610,7 +612,7 @@ function moveBikeFor(s,inp,dt,clockRate,slot=1){
    s.stuckTime=(s.stuckTime||0)+dt;
    if(s.stuckTime>=COLLISION.stuckTeleportSeconds){
     const free=findNearestFreeSpot(s.x,s.z,s.heading,2,24,2);
-    if(free){s.x=free[0];s.z=free[1];}
+    if(free){if(s===p1)resetReplay();s.x=free[0];s.z=free[1];}
     else resetToRoad(slot);
     s.stuckTime=0;s.nudgedThisStuck=false;
     if(s===p1){triggerUnstuckFlash();showToast('Unstuck!');}
@@ -680,12 +682,12 @@ function frame(now){
  try{
   const raw=Math.max(0,(now-gameState.previous)/1000),delta=Math.min(raw,.12);gameState.previous=now;monitorFps(raw);samplePerf(raw);
   pollGamepad();checkPhoneHealth(now);sendPhoneTelemetry(false,now);updateRace(delta,now);updateOnlineRoam(delta,now);
-  if(gameState.mode==='ride'){updateEconomy(delta);updateActivities(delta);updateLivingWorld(delta);syncContextPrompt();}
-  else if(byId('contextPrompt'))byId('contextPrompt').hidden=true;
+  if(gameState.mode==='ride'){updateEconomy(delta);updateActivities(delta);updateLivingWorld(delta);}
+  syncContextPrompt();
   if(FEATURES.saveSystem&&gameState.mode==='ride'&&started&&now-lastSaveAt>=SAVE_CONFIG.intervalSeconds*1000)saveProgress();
   if(gameState.mode==='replay'&&gameState.jumpReplayAutoTimer>0){
    gameState.jumpReplayAutoTimer=Math.max(0,gameState.jumpReplayAutoTimer-raw);
-   if(gameState.jumpReplayAutoTimer===0){endReplay();byId('replayOffer').hidden=true;}
+   if(gameState.jumpReplayAutoTimer===0)endReplay();
   }
   const lightingChanged=advanceLight(delta);
   if(gameState.mode==='ride'){
@@ -716,6 +718,7 @@ function frame(now){
      if(gameState.worldNeedsPaint||gameState.skyDirty)paintFrame(now,false);
     }
    }
+  updateReplayPrompt(now);
  }catch(frameErr){logDebugError('frame',frameErr);}
  requestAnimationFrame(frame);
 }

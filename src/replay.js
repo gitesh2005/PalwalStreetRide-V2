@@ -2,7 +2,7 @@ import {
  clipAudioTrack, lastHornAt, updateEngine, updateReplayAudio,
 } from './audio.js';
 import {
- CLIP, FEATURES, REPLAY, tr,
+ CLIP, FEATURES, REPLAY, settings, tr,
 } from './config.js';
 import {
  clearInput, getPlayerInput,
@@ -20,10 +20,12 @@ import {
  byId, follow, keepCameraClear, mix, roadHeight,
 } from './world.js';
 import { gameState } from './state.js';
+import { hasActiveToast } from './notifications.js';
 
 let
  clipSlots, clipSwitchTimer, clipActive, replayRing, replayTake, replayWrite,
  replayCount, replayClock, replayRequest, replaySlot;
+let replayOffer, promptBlockers, hudToast, raceMenu, promptEndsAt=0, nextPromptAt=0, requestUntil=0;
 
 function setupReplay(){
  // Clip Recording (rolling 20s WebM buffer using staggered MediaRecorder slots)
@@ -40,7 +42,14 @@ function setupReplay(){
  replayRequest=-1;
  gameState.replayPosition=0;
  replaySlot=null;
- byId('replayOffer').onclick=startReplay;
+ replayOffer=byId('replayOffer');
+ replayOffer.style.setProperty('--replay-prompt-fade',REPLAY.promptFadeMs+'ms');
+ hudToast=byId('hudToast');
+ promptBlockers=['overlay','phoneMenuPanel','stationShopPanel','settingsScreen','networkDebug','tutorialTip',
+  'contextPrompt','fuelService1','fuelService2','activityHud','raceCount1','raceCount2','radioPanel','radioVideoPanel','waypoint1'].map(byId).filter(Boolean);
+ raceMenu=byId('raceMenu');
+ byId('playReplayOffer').onclick=playReplayOffer;
+ byId('dismissReplayOffer').onclick=dismissReplayPrompt;
  byId('exitReplay').onclick=endReplay;
  byId('saveReplay').onclick=saveReplayClip;
 }
@@ -124,8 +133,28 @@ function resetReplay(){
  replayWrite=replayCount=gameState.takeCount=replayClock=0;replayRequest=-1;replaySaveRequested=false;document.body.classList.remove('is-replaying');
  replayVehicle=p1.vehicleType;replayScore=requestScore=0;previousSoundFrame=-1;
  stopClipSlot(replaySlot);replaySlot=null;
- byId('replayOffer').hidden=byId('replayControls').hidden=true;
+ dismissReplayPrompt();
+ byId('replayControls').hidden=true;
 }
+function dismissReplayPrompt(){
+ replayRequest=-1;promptEndsAt=0;replayScore=0;
+ if(replayOffer){replayOffer.hidden=true;replayOffer.classList.remove('is-fading');}
+}
+function canOfferReplay(){
+ const hud=replayOffer.parentElement;
+ if(!FEATURES.replayPrompts||!settings.replayPrompts||gameState.mode!=='ride'||gameState.walking||p1.mountAnim||isTwoPlayer()||
+  (gameState.gameMode==='race'&&gameState.countdown>0)||raceMenu.open||hud.hidden||hud.inert||
+  (innerHeight>innerWidth&&document.body.classList.contains('layout-phone')))return false;
+ for(const element of promptBlockers)if(!element.hidden)return false;
+ return true;
+}
+function updateReplayPrompt(now){
+ if(!promptEndsAt&&replayRequest<0)return;
+ if(!canOfferReplay()||(promptEndsAt&&(now>=promptEndsAt||toastVisible()))||
+  (replayRequest>=0&&now>=requestUntil)){dismissReplayPrompt();return;}
+ if(promptEndsAt&&now>=promptEndsAt-REPLAY.promptFadeMs)replayOffer.classList.add('is-fading');
+}
+function toastVisible(){return FEATURES.notifications?hasActiveToast():!hudToast.hidden;}
 function writePose(target,i){
  target[i]=gameState.posX;target[i+1]=gameState.posZ;target[i+2]=gameState.stunt.height;target[i+3]=gameState.heading;
  target[i+4]=gameState.stunt.pitch;target[i+5]=gameState.stunt.yaw;target[i+6]=gameState.stunt.roll;target[i+7]=gameState.lean;
@@ -145,15 +174,21 @@ function sampleReplay(dt){
   replayRing[i+17]=lastHornAt[1];
   replayWrite=(replayWrite+1)%replayCapacity;replayCount=Math.min(replayCapacity,replayCount+1);
  }
- if(replayRequest>=0){replayRequest-=dt;if(replayRequest<=0){replayRequest=-1;offerReplay();}}
+ if(replayRequest>=0){
+  replayRequest=Math.max(0,replayRequest-dt);
+  if(replayRequest===0&&!toastVisible()){replayRequest=-1;offerReplay();}
+ }
 }
 function requestReplay(delay=0,score=0){
- if(!FEATURES.instantReplay||isTwoPlayer()||score<replayScore||replayRequest>=0&&score<requestScore)return;
- replayRequest=delay;requestScore=score;
+ const now=performance.now();
+ if(!FEATURES.instantReplay||!FEATURES.replayPrompts||!settings.replayPrompts||isTwoPlayer()||now<nextPromptAt||
+  replayRequest>=0&&score<requestScore)return;
+ replayRequest=delay;requestScore=score;requestUntil=now+delay*1000+REPLAY.promptMs;
 }
 function hasReplayHighlight(){return replayScore>0;}
 function offerReplay(){
- if(replayCount<2)return;
+ const now=performance.now();
+ if(replayCount<2||now<nextPromptAt||now>=requestUntil||!canOfferReplay())return;
  replayScore=requestScore;
  gameState.takeCount=replayScore>0?Math.min(replayCount,Math.ceil(REPLAY.highlightSeconds/REPLAY.interval)):replayCount;
  const first=(replayWrite-gameState.takeCount+replayCapacity)%replayCapacity;
@@ -161,25 +196,25 @@ function offerReplay(){
   const from=((first+i)%replayCapacity)*replayWidth;
   for(let j=0;j<replayWidth;j++)replayTake[i*replayWidth+j]=replayRing[from+j];
  }
- byId('replayOffer').hidden=false;
+ promptEndsAt=now+REPLAY.promptMs;
+ nextPromptAt=now+REPLAY.promptCooldownMs;
+ replayOffer.hidden=false;
+}
+function playReplayOffer(){
+ if(!promptEndsAt||replayOffer.hidden||performance.now()>=promptEndsAt||toastVisible()||!canOfferReplay())return;
+ startReplay();
 }
 function startReplay(){
  if(isTwoPlayer()||!FEATURES.instantReplay||gameState.mode!=='ride'||gameState.walking||gameState.takeCount<2||replayVehicle!==p1.vehicleType)return;
- gameState.replayPosition=0;replayScore=0;
+ dismissReplayPrompt();
+ gameState.replayPosition=0;gameState.lastReplayFrame=0;
  gameState.mode='replay';document.body.classList.add('is-replaying');renderTutorial();clearInput();updateEngine();
- byId('replayOffer').hidden=true;byId('replayControls').hidden=false;
- const save=byId('saveReplay');save.hidden=!FEATURES.clipRecording;save.disabled=true;
+ byId('replayControls').hidden=false;
+ const save=byId('saveReplay');save.hidden=!FEATURES.clipRecording;
  replaySaveRequested=false;
  stopClipSlot(replaySlot);
  replaySlot=FEATURES.clipRecording?makeClipSlot():null;
- if(replaySlot){
-  const slot=replaySlot;
-  slot.rec.addEventListener('stop',()=>{
-   if(replaySlot!==slot||gameState.mode!=='replay')return;
-   save.disabled=false;
-   if(replaySaveRequested){replaySaveRequested=false;saveClip(slot);}
-  },{once:true});
- }
+ save.disabled=!replaySlot;
  renderReplay(0);
 }
 function angleMix(a,b,t){return a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t;}
@@ -223,29 +258,23 @@ function renderReplay(dt){
   p1.spin=livePose[8];gameState.stunt.air=Boolean(livePose[9]);gameState.stunt.crash=livePose[10];gameState.driftSlip=livePose[11];
   p1.velocity=livePose[12];p1.stunt.slipAngle=slipAngle;p1.stunt.sliding=sliding;gameState.p1Boosting=boosting;
  }
- if(gameState.replayPosition===end){
-  stopClipSlot(replaySlot);
-  if(!replaySlot){
-   byId('saveReplay').disabled=false;
-   if(replaySaveRequested){replaySaveRequested=false;saveReplayClip();}
-  }
- }
+ if(gameState.replayPosition===end)endReplay();
 }
 function saveReplayClip(){
- if(!FEATURES.clipRecording)return;
- if(byId('saveReplay').disabled){replaySaveRequested=true;return;}
- if(replaySlot)saveClip(replaySlot);
- else showToast('Clip recording unsupported in this browser');
+ if(!FEATURES.clipRecording||!replaySlot||gameState.mode!=='replay')return;
+ replaySaveRequested=true;
+ byId('saveReplay').disabled=true;
 }
 function endReplay(){
  if(gameState.mode!=='replay')return;
  if(replaySaveRequested&&replaySlot)saveClip(replaySlot);else stopClipSlot(replaySlot);
- replaySaveRequested=false;gameState.jumpReplayAutoTimer=0;
+ replaySlot=null;replaySaveRequested=false;gameState.jumpReplayAutoTimer=0;
+ gameState.replayPosition=gameState.takeCount=gameState.lastReplayFrame=0;
+ dismissReplayPrompt();clearInput();
  byId('replayControls').hidden=true;document.body.classList.remove('is-replaying');resume();follow(1);gameState.renderWorld();
- byId('replayOffer').hidden=false;
 }
 export {
- angleMix, endReplay, hasReplayHighlight, renderReplay, replayCapacity, replayCount, replayRing, replaySlot,
+ angleMix, dismissReplayPrompt, endReplay, hasReplayHighlight, playReplayOffer, renderReplay, replayCapacity, replayCount, replayRing, replaySlot,
  replayTake, replayWidth, replayWrite, requestReplay, resetReplay, sampleReplay, saveClip,
- saveReplayClip, setupReplay, startClipRecording, startReplay, stopClipSlot,
+ saveReplayClip, setupReplay, startClipRecording, startReplay, stopClipSlot, updateReplayPrompt,
 };

@@ -3,9 +3,9 @@ import { mkdir } from 'node:fs/promises';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { chromium, devices, webkit } from 'playwright';
-import { preview } from 'vite';
+import { createServer, preview } from 'vite';
 
-let server, baselineServer, browser, safari, baseUrl, baselineUrl;
+let server, baselineServer, replayServer, browser, safari, baseUrl, baselineUrl;
 
 before(async () => {
   await mkdir('verification', { recursive: true });
@@ -30,12 +30,13 @@ after(async () => {
   await safari?.close();
   await browser?.close();
   await baselineServer?.close();
+  await replayServer?.close();
   await server?.close();
 });
 
 async function openGame(t, { engine = browser, profile = {}, webgl = true, storageState,
   signal = { peers: new Map(), nextId: 0 }, path = '/', differentBuild = false, publicOrigin = '', iceResponse,
-  origin = baseUrl, freezeScene = false } = {}) {
+  origin = baseUrl, freezeScene = false, clock = false } = {}) {
   const context = await engine.newContext({ baseURL: publicOrigin || origin, viewport: { width: 960, height: 540 }, storageState, ...profile });
   context.setDefaultTimeout(15_000);
   const errors = [];
@@ -133,6 +134,7 @@ async function openGame(t, { engine = browser, profile = {}, webgl = true, stora
     });
   }
   const page = await context.newPage();
+  if (clock) await page.clock.install();
   await page.goto(path);
   await page.locator('#loadingScreen').waitFor({ state: 'hidden' });
   await page.locator(webgl ? 'canvas#view[data-engine^="three.js"]' : 'canvas#fallback').waitFor();
@@ -144,7 +146,7 @@ async function startRide(page, touch = false) {
   await page.locator('#action')[action]();
   await page.locator('#overlay').waitFor({ state: 'hidden' });
   const skip = page.locator('#skipTutorial');
-  if (await skip.isVisible()) await skip[action]();
+  if (await page.locator('#tutorialTip').evaluate(tip => !tip.hidden)) await skip[action]();
 }
 
 async function waitForSpeed(page, selector, minSpeed) {
@@ -394,6 +396,400 @@ test('single-player, walking, settings, weather, radio, race and save', { timeou
   await page.reload();
   await page.getByRole('button', { name: 'Continue', exact: true }).waitFor();
 });
+
+function rideSaveAt(pos, coins = 26) {
+  return { origins: [{ origin: baseUrl, localStorage: [{ name: 'palwal-save-v1', value: JSON.stringify({
+    v: 1, pos, fuel: 53, coins,
+  }) }] }], cookies: [] };
+}
+
+async function stopInsideWorkshopBay(page) {
+  const toast = page.locator('#fuelService1');
+  await toast.waitFor({ state: 'hidden' });
+  await page.keyboard.down('w');
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('#fuelService1');
+    return !panel.hidden && panel.querySelector('span').textContent.includes('Stop to refuel');
+  });
+  assert.equal(await page.getByRole('button', { name: 'Refuel', exact: true }).isVisible(), false);
+  await page.keyboard.up('w');
+  await page.keyboard.down('s');
+  await page.waitForFunction(() => document.querySelector('#fuelService1 span').textContent.includes('Hold'));
+  await page.keyboard.up('s');
+  return toast;
+}
+
+test('landscape phone context action refuels while held and boards vehicles', { timeout: 60_000 }, async (t) => {
+  const profile = { viewport: { width: 667, height: 375 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 };
+  const { page, context } = await openGame(t, { profile, storageState: rideSaveAt([437, 421, Math.PI]) });
+  await startRide(page, true);
+  const action = page.locator('#phoneContextAction');
+  const toast = await stopInsideWorkshopBay(page);
+  await toast.filter({ hasText: 'Hold the Refuel button' }).waitFor();
+  const before = await toast.innerText();
+  assert.match(before, /Workshop Petrol.*\d+%.*10% \/ coin.*26 coins/);
+  const fuel = Number(before.match(/(\d+)%/)[1]);
+  assert.equal(await action.innerText(), '⛽\nRefuel');
+  const box = await action.boundingBox();
+  assert.ok(box.width >= 64 && box.height >= 64);
+  assert.deepEqual(await inspectRideLayout(page, true), []);
+  await page.screenshot({ path: 'verification/phone-refuel.png', scale: 'css' });
+
+  const cdp = await context.newCDPSession(page);
+  const points = [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }];
+  const progress = action.locator('progress');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points });
+  await progress.waitFor();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+  await progress.waitFor({ state: 'hidden' });
+
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points });
+  await page.waitForFunction(() => document.querySelector('#fuelService1 span').textContent.includes('25 coins available'));
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await progress.waitFor({ state: 'hidden' });
+  const refueled = await toast.innerText();
+  assert.match(refueled, new RegExp(`${fuel + 10}%.*25 coins`));
+  await page.waitForTimeout(550);
+  assert.equal(await toast.innerText(), refueled);
+
+  await page.keyboard.down('w');
+  await toast.waitFor({ state: 'hidden' });
+  await page.keyboard.up('w');
+  await action.filter({ hasText: 'Exit' }).tap();
+  await page.locator('#walkStick').waitFor();
+  await action.filter({ hasText: 'Enter' }).tap();
+  await page.locator('#walkStick').waitFor({ state: 'hidden' });
+});
+
+test('phone refuelling stops when the last coin is spent', { timeout: 60_000 }, async (t) => {
+  const profile = { viewport: { width: 667, height: 375 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 };
+  const { page, context } = await openGame(t, { profile, storageState: rideSaveAt([437, 425, Math.PI], 1) });
+  await startRide(page, true);
+  const refuel = page.getByRole('button', { name: 'Refuel', exact: true });
+  await refuel.getByText('Not enough coins').waitFor();
+  const box = await refuel.boundingBox();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [
+    { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+  ] });
+  const exit = page.getByRole('button', { name: 'Exit', exact: true });
+  await exit.getByText('Not enough coins').waitFor();
+  const toast = page.locator('#fuelService1 span');
+  await page.waitForTimeout(550);
+  assert.match(await toast.innerText(), /63%.*Not enough coins/);
+  assert.equal(await refuel.isVisible(), false);
+  assert.equal(await exit.locator('progress').isVisible(), false);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('palwal-save-v1')).coins), 0);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.screenshot({ path: 'verification/phone-refuel-shortfall.png', scale: 'css' });
+  await exit.tap();
+  await page.locator('#walkStick').waitFor();
+});
+
+test('phone and desktop open the shop, and desktop refuels inside the existing bay', { timeout: 60_000 }, async (t) => {
+  const profile = { viewport: { width: 740, height: 360 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 };
+  const { page: phone } = await openGame(t, { profile, storageState: rideSaveAt([10.5, 88, Math.PI]) });
+  await startRide(phone, true);
+  await phone.getByRole('button', { name: 'Shop', exact: true }).tap();
+  await phone.locator('#stationShopPanel').waitFor();
+  assert.match(await phone.locator('#title').innerText(), /Verma Paint & Repair/);
+
+  const { page: desktopShop } = await openGame(t, { storageState: rideSaveAt([10.5, 88, Math.PI]) });
+  await startRide(desktopShop);
+  await desktopShop.locator('#contextPromptBtn').filter({ hasText: 'Press G' }).waitFor();
+  await desktopShop.keyboard.press('g');
+  await desktopShop.locator('#stationShopPanel').waitFor();
+
+  const { page: desktop } = await openGame(t, { storageState: rideSaveAt([437, 421, Math.PI]) });
+  await startRide(desktop);
+  const toast = await stopInsideWorkshopBay(desktop);
+  await toast.filter({ hasText: 'Hold E' }).waitFor();
+  assert.equal(await desktop.locator('#phoneContextAction').isVisible(), false);
+  await desktop.keyboard.down('e');
+  await desktop.waitForFunction(() => document.querySelector('#fuelService1 span').textContent.includes('25 coins available'));
+  await desktop.keyboard.up('e');
+});
+
+async function simulateDoubleFlip(page) {
+  const total = await page.evaluate(async () => {
+    const { p1 } = await import('/src/simulation.js');
+    const { stunt } = p1;
+    Object.assign(stunt, { air: true, height: 0, vy: -1, pitch: 0, roll: 0, pending: 200 });
+    stunt.tricks.set('FRONT FLIP', 2);
+    return stunt.total + stunt.pending;
+  });
+  await page.waitForFunction(points => parseInt(document.querySelector('#score').textContent, 10) >= points, total);
+}
+
+async function gameSourceOrigin() {
+  if (!replayServer) {
+    replayServer = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' });
+    await replayServer.listen();
+  }
+  return 'http://127.0.0.1:' + replayServer.httpServer.address().port;
+}
+
+for (const [width, height, phone] of [[667, 375, true], [844, 390, true], [1280, 720, false]]) {
+  test(`stunt replay prompt at ${width}x${height}`, { timeout: 90_000 }, async (t) => {
+    const origin = await gameSourceOrigin();
+    const profile = { viewport: { width, height }, isMobile: phone, hasTouch: phone, deviceScaleFactor: 1, serviceWorkers: 'block' };
+    const { page } = await openGame(t, { origin, profile, clock: true });
+    await startRide(page, phone);
+    const offer = page.locator('#replayOffer');
+    const watch = offer.getByRole('button', { name: phone ? 'Watch replay' : 'Press Y to watch replay' });
+    const controls = page.locator('#replayControls');
+    await simulateDoubleFlip(page);
+    await watch.waitFor();
+    const shownAt = await page.evaluate(() => performance.now());
+
+    const placement = await offer.evaluate(chip => {
+      const box = chip.getBoundingClientRect();
+      const overlaps = [...document.querySelectorAll('#hud button, #hud summary, #hud .speed, #hud .mapbox')]
+        .filter(el => !chip.contains(el) && el.getClientRects().length)
+        .filter(el => {
+          const control = el.getBoundingClientRect();
+          return box.left < control.right && control.left < box.right && box.top < control.bottom && control.top < box.bottom;
+        })
+        .map(el => el.id || el.className || el.textContent);
+      return { overlaps, top: box.top, bottom: box.bottom, centre: (box.left + box.right) / 2 };
+    });
+    assert.deepEqual(placement.overlaps, []);
+    assert.ok(placement.top >= 8 && placement.bottom < height / 4, JSON.stringify(placement));
+    assert.ok(Math.abs(placement.centre - width / 2) <= 1, JSON.stringify(placement));
+    await page.screenshot({ path: `verification/replay-prompt-${width}x${height}.png`, scale: 'css' });
+
+    await page.clock.fastForward(3700);
+    assert.equal(await offer.isVisible(), true);
+    await page.clock.fastForward(1450);
+    assert.equal(await offer.isVisible(), false);
+    await page.keyboard.press('y');
+    assert.equal(await controls.isVisible(), false);
+    await simulateDoubleFlip(page);
+    assert.equal(await offer.isVisible(), false);
+    await page.clock.fastForward(19_000 - (await page.evaluate(() => performance.now()) - shownAt));
+    await simulateDoubleFlip(page);
+    assert.equal(await offer.isVisible(), false);
+    await page.clock.fastForward(1300);
+    assert.equal(await offer.isVisible(), false);
+    await simulateDoubleFlip(page);
+    await watch.waitFor();
+
+    if (width === 667) {
+      await page.locator('#phoneMenu').tap();
+      assert.equal(await offer.isVisible(), false);
+      await page.locator('#phoneMenu').tap();
+      await page.clock.fastForward(20_000);
+      await simulateDoubleFlip(page);
+      await offer.getByRole('button', { name: 'Dismiss replay prompt' }).tap();
+      assert.equal(await offer.isVisible(), false);
+      await page.clock.fastForward(20_000);
+      await simulateDoubleFlip(page);
+      await offer.waitFor();
+      await page.keyboard.press('Backspace');
+      assert.equal(await offer.isVisible(), false);
+      await page.locator('#phoneMenu').tap();
+      await page.locator('#hudSettings').tap();
+      const setting = page.getByRole('checkbox', { name: 'Replay prompts' });
+      assert.equal(await setting.isChecked(), true);
+      await setting.uncheck();
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('palwal-settings-v1')).replayPrompts), false);
+      await page.locator('#closeSettings').tap();
+      await page.clock.fastForward(20_000);
+      await page.evaluate(async () => (await import('/src/replay.js')).requestReplay());
+      await page.clock.fastForward(500);
+      assert.equal(await offer.isVisible(), false);
+    } else {
+      if (phone) await watch.tap();
+      else await page.keyboard.press('y');
+      await controls.getByRole('button', { name: 'Skip', exact: true }).waitFor();
+      if (phone) await controls.getByRole('button', { name: 'Skip', exact: true }).tap();
+      else await page.evaluate(async () => (await import('/src/replay.js')).renderReplay(60));
+      assert.equal(await controls.isVisible(), false);
+      assert.equal(await offer.isVisible(), false);
+      assert.equal(await page.locator('body').evaluate(body => body.classList.contains('is-replaying')), false);
+      await page.keyboard.press('y');
+      assert.equal(await controls.isVisible(), false);
+      await page.clock.fastForward(20_000);
+      await simulateDoubleFlip(page);
+      await offer.waitFor();
+      if (phone) {
+        await page.getByRole('button', { name: 'Exit', exact: true }).tap();
+        await page.locator('#walkStick').waitFor();
+        assert.equal(await offer.isVisible(), false);
+        await page.getByRole('button', { name: 'Enter', exact: true }).tap();
+        await page.locator('#walkStick').waitFor({ state: 'hidden' });
+      } else {
+        await page.locator('#raceModeBtn').click();
+        await page.locator('#raceCount1').waitFor();
+      }
+      assert.equal(await offer.isVisible(), false);
+    }
+  });
+}
+
+async function assertNotificationBounds(page) {
+  assert.deepEqual(await page.evaluate(() => {
+    const visible = element => element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    const notices = [...document.querySelectorAll('.notification-managed')].filter(visible);
+    const controls = [...document.querySelectorAll('#hud button, #hud summary, #hud .speed, #hud .race-hud, #hud .mapbox, #hud .stunts')].filter(visible);
+    const issues = [];
+    if (notices.length > 2) issues.push(`${notices.length} visible notifications`);
+    const centre = { left: innerWidth * .3, right: innerWidth * .7, top: innerHeight * .275, bottom: innerHeight * .725 };
+    const badge = { left: innerWidth - 170, right: innerWidth, top: innerHeight - 56, bottom: innerHeight };
+    const overlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    for (const [index, notice] of notices.entries()) {
+      const box = notice.getBoundingClientRect();
+      const name = notice.textContent.trim();
+      if (overlap(box, centre) || overlap(box, badge)) issues.push(`${name} crosses a keep-out zone`);
+      for (const obstacle of [...controls, ...notices.slice(index + 1)]) {
+        if (!notice.contains(obstacle) && overlap(box, obstacle.getBoundingClientRect())) {
+          issues.push(`${name} covers ${obstacle.id || obstacle.textContent.trim() || obstacle.className}`);
+        }
+      }
+    }
+    return issues;
+  }), []);
+}
+
+for (const [width, height, phone] of [[667, 375, true], [844, 390, true], [932, 430, true], [1280, 720, false]]) {
+  test(`corner notifications at ${width}x${height}`, { timeout: 90_000 }, async (t) => {
+    const origin = await gameSourceOrigin();
+    const profile = { viewport: { width, height }, isMobile: phone, hasTouch: phone, deviceScaleFactor: 1, serviceWorkers: 'block' };
+    const { page } = await openGame(t, { origin, profile, clock: true });
+    await page.evaluate(async () => { (await import('/src/config.js')).settings.autoQuality = false; });
+    await startRide(page, phone);
+    const toast = text => page.locator('[data-notification="toast"]').filter({ hasText: text });
+    const school = page.locator('[data-notification="school"]');
+    const advance = ms => page.clock.fastForward(ms);
+    async function check(text, kind, suffix) {
+      const message = toast(text);
+      await message.waitFor();
+      assert.equal(await message.getAttribute('data-kind'), kind);
+      await assertNotificationBounds(page);
+      if (suffix) await page.screenshot({ path: `verification/notifications-${width}x${height}-${suffix}.png`, scale: 'css' });
+      return message;
+    }
+
+    await page.evaluate(async () => {
+      const { settings } = await import('/src/config.js');
+      const perf = await import('/src/perf.js');
+      settings.autoQuality = true;
+      for (let i = 0; i < 16; i++) perf.monitorFps(.2);
+      settings.autoQuality = false;
+    });
+    await check('Quality adjusted', 'info', 'quality');
+    await page.keyboard.press('F3');
+    assert.match(await page.locator('#perfStats').innerText(), /Quality adjusted.*tier/);
+    await page.keyboard.press('F3');
+    await advance(2100);
+    await toast('Quality adjusted').waitFor({ state: 'hidden' });
+    await page.evaluate(async () => {
+      const { settings } = await import('/src/config.js');
+      const { monitorFps } = await import('/src/perf.js');
+      settings.autoQuality = true;
+      for (let i = 0; i < 16; i++) monitorFps(.2);
+      settings.autoQuality = false;
+    });
+    assert.equal(await toast('Quality adjusted').isVisible(), false);
+
+    await page.evaluate(async () => {
+      const { gameState } = await import('/src/state.js');
+      const { updateLivingWorld } = await import('/src/world.js');
+      gameState.posX = 0; gameState.posZ = 400; gameState.velocity = 0;
+      updateLivingWorld(0);
+    });
+    await school.waitFor();
+    assert.match(await school.innerText(), /SCHOOL.*30 km\/h/);
+    await check('School zone - please slow down', 'warning', 'school');
+    await page.evaluate(async () => {
+      const { gameState } = await import('/src/state.js');
+      const { updateLivingWorld } = await import('/src/world.js');
+      gameState.velocity = 10; updateLivingWorld(0);
+      if (document.querySelector('[data-notification="school"]').dataset.kind !== 'warning') throw new Error('School did not turn amber');
+      gameState.velocity = 14; updateLivingWorld(0);
+      if (document.querySelector('[data-notification="school"]').dataset.kind !== 'danger') throw new Error('School did not turn red');
+      gameState.posZ = 20; gameState.velocity = 0; updateLivingWorld(0);
+    });
+    await advance(3700);
+    await school.waitFor({ state: 'hidden' });
+    await toast('School zone - please slow down').waitFor({ state: 'hidden' });
+    await page.evaluate(async () => {
+      const { gameState } = await import('/src/state.js');
+      const { updateLivingWorld } = await import('/src/world.js');
+      gameState.posZ = 400; updateLivingWorld(0);
+    });
+    await school.waitFor();
+    assert.equal(await toast('School zone - please slow down').isVisible(), false);
+    await page.evaluate(async () => {
+      const { gameState } = await import('/src/state.js');
+      gameState.posZ = 20;
+      (await import('/src/world.js')).updateLivingWorld(0);
+    });
+    await school.waitFor({ state: 'hidden' });
+
+    await page.evaluate(async () => {
+      const { p1 } = await import('/src/simulation.js');
+      p1.activeVehicle.fuel = 12;
+      (await import('/src/world.js')).updateEconomy(0);
+    });
+    await check('Low fuel', 'warning');
+    await advance(3600);
+    await page.evaluate(async () => {
+      const { p1 } = await import('/src/simulation.js');
+      p1.activeVehicle.fuel = 0;
+      (await import('/src/world.js')).updateEconomy(0);
+    });
+    await check('Out of fuel', 'danger', 'fuel');
+    await advance(21_000);
+    await toast('Out of fuel').waitFor({ state: 'hidden' });
+
+    await page.evaluate(async () => {
+      const { gameState } = await import('/src/state.js');
+      const { p1 } = await import('/src/simulation.js');
+      const { coins, updateExtras } = await import('/src/world.js');
+      const { updateHud } = await import('/src/ui.js');
+      p1.activeVehicle.fuel = 70;
+      const coin = coins.find(coin => coin.visible);
+      gameState.walking = true; gameState.walkX = coin.x; gameState.walkZ = coin.z;
+      updateExtras(0);
+      gameState.walking = false;
+      gameState.notice = 0;
+      updateHud(false);
+      gameState.notice = 1;
+      updateHud(false);
+    });
+    await check('+1 coin', 'success');
+    await check('Careful!', 'warning', 'pickup');
+    if (phone && width === 844) {
+      const wasLeft = (await toast('Careful!').boundingBox()).x;
+      await page.evaluate(async () => {
+        (await import('/src/config.js')).settings.leftHanded = true;
+        (await import('/src/touch.js')).syncTouchSettings();
+      });
+      await page.waitForFunction(left => document.querySelector('[data-notification="toast"][data-kind="warning"]').getBoundingClientRect().x > left + 100, wasLeft);
+      await assertNotificationBounds(page);
+    }
+    if (!phone) {
+      await page.locator('#hudSettings').click();
+      const setting = page.locator('#setting-notifications');
+      assert.equal(await setting.inputValue(), 'all');
+      await setting.selectOption('important');
+      await page.locator('#closeSettings').click();
+      await page.evaluate(async () => {
+        const { notify } = await import('/src/notifications.js');
+        notify('testInfo', 'Filtered info');
+        notify('testDanger', 'Kept danger', 'danger');
+      });
+      await check('Kept danger', 'danger');
+      assert.equal(await toast('Filtered info').isVisible(), false);
+      await page.locator('#hudSettings').click();
+      await setting.selectOption('off');
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('palwal-settings-v1')).notifications), 'off');
+      await page.locator('#closeSettings').click();
+      assert.equal(await toast('Kept danger').isVisible(), false);
+    }
+  });
+}
 
 test('two phone controllers join and the views split', { timeout: 90_000 }, async (t) => {
   const { context, page } = await openGame(t);

@@ -18,11 +18,13 @@ import {
 } from './world.js';
 import { gameState } from './state.js';
 import { phonePointer } from './phone.js';
+import { notify } from './notifications.js';
 import { showToast } from './ui.js';
 
 const renderStats={fps:0,calls:0,triangles:0};
 let perfTime=0,renderedFrames=0;
 let qualityStep=0,qualityTime=0,qualityFrames=0,recoveryTime=0,nextPaint=0,batteryLimited=false;
+let qualityNote='';
 
 function defaultQuality(){
  return FEATURES.phoneQuality&&phonePointer.matches?QUALITY.phonePreset:QUALITY.preset;
@@ -74,9 +76,11 @@ function monitorFps(dt){
  }else recoveryTime=0;
  qualityTime=qualityFrames=0;
  if(step!==qualityStep){
+  qualityNote=`Quality adjusted · ${quality.preset}, tier ${qualityStep} → ${step}`;
   qualityStep=step;
   applyQualityPreset(quality.preset,false);
-  showToast('Quality adjusted');
+  if(FEATURES.notifications)notify('qualityAdjusted','Quality adjusted');else showToast('Quality adjusted');
+  updatePerfStats();
  }
 }
 function setupBatteryLimit(){
@@ -93,7 +97,7 @@ function updatePerfStats(){
  if(!el.hidden){
   const stats=Math.round(renderStats.fps)+' FPS · '+renderStats.calls+' draw calls · '+renderStats.triangles+' triangles';
   const audio=engine?engine.riders.map((r,i)=>i===0||isTwoPlayer()?Math.round(r.rpm)+' RPM G'+(r.gear+1):'').filter(Boolean).join(' / '):'idle';
-  el.textContent=stats+'\nAudio: '+audio+' · '+(engine?.voiceCount??0)+' voices';
+  el.textContent=stats+'\nAudio: '+audio+' · '+(engine?.voiceCount??0)+' voices'+(qualityNote?'\n'+qualityNote:'');
  }
 }
 function paintFrame(now,draw){
@@ -107,7 +111,7 @@ function paintFrame(now,draw){
  if(gameState.skyDirty)paintSky(innerWidth,innerHeight);
  if(draw)renderReplay(gameState.lastReplayFrame?Math.min(.12,(now-gameState.lastReplayFrame)/1000):0);
  else gameState.renderWorld();
- gameState.lastReplayFrame=draw?now:0;
+ gameState.lastReplayFrame=draw&&gameState.mode==='replay'?now:0;
  renderedFrames++;
  return true;
 }

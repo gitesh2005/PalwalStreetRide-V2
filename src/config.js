@@ -105,8 +105,19 @@ const FEATURES={...APP_FEATURES,freeRoam:true,softBoundary:true,chunkScenery:tru
  animatedRider:true,riderPoseSafety:true,riderModel:true,tyreSamples:true,slopes:false,shortcut:true,waypoints:true,resetToRoad:true,sound:true,engineSamples:true,supraEngineAudio:true,localRadio:true,youtubeRadio:true,ambient:true,timeOfDay:true,personalisation:true,signs:true,
  npcs:true,bikeSelection:true,bestTime:true,ghost:true,collectibles:true,cameraModes:true,
  photoMode:true,slowMotion:true,particles:true,skidMarks:true,speedFov:true,touchControls:true,tiltSteering:true,touchCamera:true,haptics:true,phoneExperience:true,phoneUI:true,shadows:true,autoQuality:true,phoneQuality:true,backgroundPause:true,batteryFrameLimit:true,howToPlay:true,
- phoneController:true,horn:true,traffic:true,walkMode:true,weather:true,race:true,raceHudLayout:true,clipRecording:true,festival:true,
- gamepad:true,garage:true,stuntPark:true,achievements:true,radio:true,settings:true,loadingScreen:true,tutorial:true,language:true,helmetCam:true,drift:true,instantReplay:true,replayAudio:true,replayHighlights:true,bulletEngineAudio:true,laneLifeV2:true,easterEggs:true,landmarkBoards:true,scoreCard:true,bikeMods:true};
+ phoneController:true,phoneContextAction:true,horn:true,traffic:true,walkMode:true,weather:true,race:true,raceHudLayout:true,clipRecording:true,festival:true,
+ gamepad:true,garage:true,stuntPark:true,achievements:true,radio:true,settings:true,notifications:true,loadingScreen:true,tutorial:true,language:true,helmetCam:true,drift:true,instantReplay:true,replayPrompts:true,replayAudio:true,replayHighlights:true,bulletEngineAudio:true,laneLifeV2:true,easterEggs:true,landmarkBoards:true,scoreCard:true,bikeMods:true};
+const NOTIFY={
+ duration:{info:2000,success:2500,warning:3500,danger:4000},
+ cooldown:{qualityAdjusted:30000,careful:20000,turnBack:20000,lowFuel:60000,outOfFuel:60000,lowFuelP2:60000,outOfFuelP2:60000,schoolEntry:60000},
+ limit:2,fadeMs:160,defaultCooldownMs:2000,cooldownHistory:96,gap:6,phoneWidth:.38,desktopWidth:300,minWidth:112,keepOutWidth:.4,keepOutHeight:.45,cornerHeight:.70,
+ exceptions:[
+  {id:'raceCount1',x:50,phoneTop:48,desktopTop:66,splitX:25},
+  {id:'raceCount2',x:50,phoneTop:48,desktopTop:66,splitX:75},
+  {id:'crashFlash',x:50,phoneTop:12,desktopTop:56},
+  {id:'replayOffer',x:50,phoneTop:10,desktopTop:56},
+ ],
+};
 const SCORE_CARD={width:1080,height:780,photoHeight:460,margin:46,ink:'#fff3d0',paper:'#182723',accent:'#ffd479'};
 const BIKE_MODS={defaultLed:'#ffefd1',flameColor:'#ff7539',flameCore:'#ffe18a',flameMax:.66,
  neonColours:[['','Off'],['#48e6fa','Cyan'],['#d579ff','Violet'],['#ff4f91','Pink'],['#8df04d','Lime']],
@@ -123,7 +134,7 @@ const LANDMARKS={boards:[
  {name:'Sharma House',x:-6.19,y:2.7,z:2.6,angle:Math.PI/2,width:2.2,height:.37},
  {name:'Verma Niwas',x:6.28,y:2.7,z:-14.1,angle:-Math.PI/2,width:2.1,height:.37}
 ]};
-const TUTORIAL={steerThreshold:.15,flipThreshold:.2,
+const TUTORIAL={steerThreshold:.15,flipThreshold:.2,touchBrief:'Steer with the arrows. Hold Gas or Brake.',keyboardBrief:'Steer with A and D. Use W to ride and S to brake.',
  touchIntro:'Steer with the arrows or enable tilt in Settings. Hold Gas or Brake. Tap Jump, then hold Flip or Roll in the air.',
  keyboardIntro:'Steer with A and D, accelerate with W, and brake with S. Space jumps. Hold N for nitro, and press E to enter or exit a vehicle.'};
 const HELMET_CAM={mode:3,height:2.11,forward:.12,bob:.026,bobHz:2.4,lean:.14,look:10};
@@ -178,7 +189,7 @@ const COLLISION={
  maxStepDistance:.15       // max metres per substep to prevent high-speed tunneling
 };
 const REPLAY={seconds:10,interval:1/30,slowRate:.55,minFlips:2,orbitRate:.35,distance:5.4,height:2.5,
- highlightSeconds:6,highlightTail:.45,minJumpDistance:4,minDriftPoints:55};
+ highlightSeconds:6,highlightTail:.45,minJumpDistance:4,minDriftPoints:55,promptMs:5000,promptFadeMs:180,promptCooldownMs:20000};
 const AUDIO_MIX={
  assetTimeout:6000,
  radio:{youtubeApi:'https://www.youtube.com/iframe_api',youtubeTimeout:9500,minimumPlayer:200,
@@ -223,12 +234,13 @@ const AUDIO_MIX={
  horn:{notes:[520,650],shape:'triangle',filter:1800,gain:.28,width:.105,gap:.042,attack:.012,release:.034},
  envelopeFloor:.0001
 };
-const PHONE_UI={maxShortSide:500,badgeWidth:170,badgeHeight:56,opacity:.82,minOpacity:.35,maxOpacity:1,stoppedSpeed:.5};
+const PHONE_UI={maxShortSide:500,badgeWidth:170,badgeHeight:56,opacity:.82,minOpacity:.35,maxOpacity:1,stoppedSpeed:.5,contextSize:64,
+ contextActions:{refuel:['Refuel','⛽'],shop:['Shop','🛍'],enter:['Enter','↪'],exit:['Exit','↩']}};
 const TOUCH={buttonSize:56,maxButtonSize:76,steerMin:.5,steerMax:1,deadZone:3,tiltRange:28,
  yawLimit:.48,yawPerPixel:.004,yawReturn:6,hardLandingSpeed:5,lowFuel:15,
  vibration:{crash:[45,30,70],hardLanding:35,coin:18,nitro:30,lowFuel:[20,40,20]}};
 const SETTINGS={key:'palwal-settings-v1',tutorialKey:'palwal-tutorial-v1',tiltMin:.3,tiltMax:2.5,
- defaults:{...AUDIO_MIX.defaults,radioStation:'lofi',onlineName:'',tilt:1,invert:false,tiltSteering:false,leftHanded:false,touchSize:TOUCH.buttonSize,touchSensitivity:1,haptics:true,showTouchButtons:true,uiLayout:'auto',phoneMinimap:true,phoneOpacity:PHONE_UI.opacity,quality:null,autoQuality:true,route:null,mapSource:MAP_SOURCE.mode,mapHeading:false,shake:true,language:'en',neon:'',led:BIKE_MODS.defaultLed},
+ defaults:{...AUDIO_MIX.defaults,radioStation:'lofi',onlineName:'',tilt:1,invert:false,tiltSteering:false,leftHanded:false,touchSize:TOUCH.buttonSize,touchSensitivity:1,haptics:true,showTouchButtons:true,uiLayout:'auto',phoneMinimap:true,phoneOpacity:PHONE_UI.opacity,quality:null,autoQuality:true,route:null,mapSource:MAP_SOURCE.mode,mapHeading:false,shake:true,replayPrompts:true,notifications:'all',language:'en',neon:'',led:BIKE_MODS.defaultLed},
  keys:{KeyW:'Accelerate',KeyS:'Brake / reverse',KeyA:'Steer left',KeyD:'Steer right',Space:'Jump',KeyN:'Nitro',
   KeyB:'Handbrake',KeyH:'Horn',KeyC:'Camera',KeyE:'Walk / roll right',KeyQ:'Roll left',ShiftLeft:'Wheelie',ControlLeft:'Stoppie'},
  reserved:['Escape','F1','F2','F3','Backspace','Equal','NumpadAdd','Minus','NumpadSubtract','KeyP','KeyV','KeyF','KeyR','KeyM','KeyK','KeyT','KeyY','Tab','Enter'],
@@ -401,6 +413,7 @@ for(const key of ['master','engine','effects','radioVolume'])
  if(!Number.isFinite(settings[key])||settings[key]<0||settings[key]>1)settings[key]=AUDIO_MIX.defaults[key];
 if(settings.engineMode!=='samples'||!FEATURES.engineSamples)settings.engineMode='synth';
 if(!['en','hi'].includes(settings.language))settings.language='en';
+if(!['all','important','off'].includes(settings.notifications))settings.notifications='all';
 if(!['Phone','Low','Medium','High'].includes(settings.quality))settings.quality=null;
 if(hasRetiredSettings)settingsSave(SETTINGS.key,settings);
 function tr(key,a,b,c,d,e,f){
@@ -585,7 +598,7 @@ const LIVING_WORLD={
  powerCut:{blockLength:135,blockCount:5,cycleSeconds:18,dimFactor:.12},
  dogs:{alertRadius:9.5,chaseSpeed:5.8,maxChaseDist:18,barkCooldown:2.4,restSeconds:4},
  vendors:{stopEveryDist:48,stopSeconds:3.2,bellRadius:20},
- schoolZone:{minZ:372,maxZ:432,limitKmh:30,warnKmh:35,whistleCooldown:3.5}
+ schoolZone:{minZ:372,maxZ:432,limitKmh:30,warnKmh:35,dangerKmh:45,whistleCooldown:8}
 };
 const CLIP={maxSeconds:20,fps:30,sliceMs:1000,videoBitsPerSecond:2400000,audioBitsPerSecond:128000};
 const FESTIVAL={
@@ -770,7 +783,7 @@ export {
  ACHIEVEMENTS, ACTIVITIES, AUDIO_MIX, BIKES, BIKE_MODS, CAMERA, CLIP, COLLISION, COLONY,
  DRIFT, EASTER_EGGS, ECONOMY, EXTRAS, FEATURES, FESTIVAL, FX, GAMEPAD, HELMET_CAM, HORN,
  JUMPS, LANDMARKS, LANE_HALF, LANE_LIFE, LANE_WIDTH, LIFE, LIGHTING, LIVING_WORLD, MAP_SOURCE,
- ONLINE_ROAM, PALWAL_PARK, PERFORMANCE, PERSONAL, PHONE_CONTROLLER, PHONE_UI, QUALITY, RACE,
+ NOTIFY, ONLINE_ROAM, PALWAL_PARK, PERFORMANCE, PERSONAL, PHONE_CONTROLLER, PHONE_UI, QUALITY, RACE,
  REPLAY, RIDER, ROAD_NETWORK, SAVE_CONFIG, SCORE_CARD, SETTINGS, SHOP, SPEED_CONFIG, STATIONS,
  STUNT_CONFIG, STUNT_PARK, SURFACES, TOUCH, TEXT, TRAFFIC, TUTORIAL, VEHICLES, WALK, WEATHER, WORLD,
  settings, settingsLoad, settingsSave, tr,

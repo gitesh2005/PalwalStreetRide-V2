@@ -22,7 +22,7 @@ import {
  resize,
 } from './render.js';
 import {
- replaySlot, saveClip, startClipRecording, stopClipSlot,
+ dismissReplayPrompt, replaySlot, saveClip, startClipRecording, stopClipSlot,
 } from './replay.js';
 import {
  playerX, playerYaw, playerZ, walkStick, walkerPlayer,
@@ -47,6 +47,7 @@ import { gameState } from './state.js';
 import { phonePointer } from './phone.js';
 import { isPhoneLayout, updatePhoneHudLayout, updatePhoneLayout } from './phone-ui.js';
 import { calibrateTilt, canTilt, canVibrate, syncTouchSettings } from './touch.js';
+import { notify, refreshNotifications } from './notifications.js';
 
 let
  mini, mapPaths, mapPatches, mapBuildings, waypointUI, settingsReturn, settingsFocus;
@@ -79,7 +80,8 @@ function setupDebugPanel(){
  {const clr=byId('debugClear');if(clr)clr.onclick=()=>{debugEntries.length=0;lastDebugKey='';renderDebugBox();};}
 }
 let toastTimer=null;
-function showToast(msg,sec=2.2){
+function showToast(msg,sec=2.2,kind='info',id=msg){
+ if(FEATURES.notifications){notify(id,tr(msg),kind);return;}
  const el=byId('hudToast');if(!el)return;
  el.textContent=tr(msg);el.hidden=false;
  if(toastTimer)clearTimeout(toastTimer);
@@ -400,7 +402,7 @@ function showLocalResults(){
  board.hidden=false;
 }
 function dialog(next,winnerText=''){
- byId('replayOffer').hidden=true;
+ dismissReplayPrompt();
  byId('startRaceBtn').hidden=next!=='pause'||!FEATURES.race;
  byId('pauseSettings').hidden=next!=='pause'||!FEATURES.settings;byId('pauseRadio').hidden=next!=='pause'||!FEATURES.radio;byId('tutorialTip').hidden=true;
  byId('restart').hidden=next!=='pause';byId('helpText').hidden=true;byId('garagePanel').hidden=true;byId('achievementsPanel').hidden=true;byId('phonePanel').hidden=true;byId('racePanel').hidden=true;byId('onlinePanel').hidden=true;if(byId('stationShopPanel'))byId('stationShopPanel').hidden=true;
@@ -437,7 +439,7 @@ function dialog(next,winnerText=''){
  byId('action').hidden=false;
  byId('action').focus();
 }
-function resume(){gameState.previous=performance.now();gameState.accumulator=0;unlockEngine();gameState.mode='ride';byId('overlay').hidden=true;byId('pause').disabled=false;byId('action').blur();renderTutorial();byId('replayOffer').hidden=gameState.takeCount<2;}
+function resume(){gameState.previous=performance.now();gameState.accumulator=0;unlockEngine();gameState.mode='ride';byId('overlay').hidden=true;byId('pause').disabled=false;byId('action').blur();renderTutorial();}
 function setupMinimap(){
  mini=byId('map').getContext('2d');
  mapPaths=new Map();
@@ -499,6 +501,7 @@ function updateWaypoint(slot,x,z,yaw,visible){
  const distance=Math.round(Math.hypot(tx-x,tz-z));
  el.lastElementChild.textContent=tr('Finish gate')+' · '+distance+' m';
 }
+let lastTurnBack=false,lastCareful=false,lastVehicleHint='';
 function updateHud(drawMap=true){
  const points=driftBank+Math.floor(driftPending);
  if(FEATURES.drift&&gameState.driftDisplay!==points){
@@ -514,7 +517,14 @@ function updateHud(drawMap=true){
   const walkAvailable=gameState.walking||(!p1.stunt.air&&Boolean(nearSwitch||stoppedOnVehicle));
   updatePhoneHudLayout(p1.stunt.air,walkAvailable,raceState.connected);
  }
- byId('careful').textContent=gameState.turnBackTimer>0?tr('Turn back'):gameState.notice>0?tr('Careful!'):isPhoneLayout()?'':(nearSwitch?tr('Press {0} for {1}',currentKey('KeyE'),tr(nearSwitch.spec.label)):(gameState.walking&&Math.hypot(gameState.walkX-gameState.posX,gameState.walkZ-gameState.posZ)<=WALK.boardDistance?tr('Press {0} to ride',currentKey('KeyE')):''));
+ const nearbyVehicle=isPhoneLayout()?'':(nearSwitch?tr('Press {0} for {1}',currentKey('KeyE'),tr(nearSwitch.spec.label)):(gameState.walking&&Math.hypot(gameState.walkX-gameState.posX,gameState.walkZ-gameState.posZ)<=WALK.boardDistance?tr('Press {0} to ride',currentKey('KeyE')):''));
+ if(FEATURES.notifications){
+  const turnBack=gameState.turnBackTimer>0,careful=gameState.notice>0;
+  if(turnBack&&!lastTurnBack)notify('turnBack',tr('Turn back'),'warning');
+  if(careful&&!lastCareful)notify('careful',tr('Careful!'),'warning');
+  if(nearbyVehicle&&nearbyVehicle!==lastVehicleHint)notify('vehicleHint',nearbyVehicle);
+  lastTurnBack=turnBack;lastCareful=careful;lastVehicleHint=nearbyVehicle;
+ }else byId('careful').textContent=gameState.turnBackTimer>0?tr('Turn back'):gameState.notice>0?tr('Careful!'):nearbyVehicle;
  byId('nitro').value=nitroCharge;
  const fw=byId('fuelWrap'),fb=byId('fuelBar'),fp=byId('fuelPct');
  if(fw&&fb&&fp){
@@ -527,8 +537,13 @@ function updateHud(drawMap=true){
   }
  }
  byId('score').textContent=gameState.stunt.total+' '+tr('PTS');byId('best').textContent=gameState.stunt.best;
- const combo=[...gameState.stunt.tricks].map(([name,n])=>tr(name)+(n>1?' x'+n:'')).join(' + ');
- byId('trick').textContent=gameState.stunt.crash?tr('CRASH'):combo||((gameState.stunt.messageTime>0&&gameState.stunt.message)||'');
+ if(FEATURES.notifications){
+  const flash=byId('crashFlash');flash.hidden=!gameState.stunt.crash;
+  if(!flash.hidden&&!flash.textContent)flash.textContent=tr('CRASH');
+ }else{
+  const combo=[...gameState.stunt.tricks].map(([name,n])=>tr(name)+(n>1?' x'+n:'')).join(' + ');
+  byId('trick').textContent=gameState.stunt.crash?tr('CRASH'):combo||((gameState.stunt.messageTime>0&&gameState.stunt.message)||'');
+ }
  const progress=inRace?raceProgress(px,pz):0;
  const pct=gameState.mode==='done'&&gameState.stunt.finish?100:Math.floor(100*progress);
  const camHeading=Math.atan2(cameraState.tx-cameraState.x,cameraState.z-cameraState.tz);
@@ -642,7 +657,8 @@ function setupSettings(){
  if(FEATURES.phoneUI){
   const phoneHelp=document.createElement('p');
   phoneHelp.className='phone-ui-only';
-  phoneHelp.textContent='Steer with the arrows and hold Gas or Brake. Tap Jump, then use the stunt buttons in the air. Tap Walk to get off when stopped or to get on a nearby vehicle.';
+  phoneHelp.textContent='Steer with the arrows and hold Gas or Brake. Tap Jump, then use the stunt buttons in the air. '+
+   (FEATURES.phoneContextAction?'Tap Exit to get off or Enter to get on a nearby vehicle.':'Tap Walk to get off when stopped or to get on a nearby vehicle.');
   byId('helpText').append(phoneHelp);
  }
  for(const id of ['hud','overlay','settingsScreen','loadingScreen','tutorialTip','exitPhoto','replayControls','replayOffer']){
@@ -692,7 +708,8 @@ const settingFields=[
  ['showTouchButtons','Show touch buttons','checkbox'],['leftHanded','Left-handed controls','checkbox'],
  ['touchSize','Touch button size','range',TOUCH.buttonSize,TOUCH.maxButtonSize],['touchSensitivity','Steering sensitivity','range',TOUCH.steerMin,TOUCH.steerMax],
  ['phoneMinimap','Show minimap','checkbox'],['phoneOpacity','Control opacity','range',PHONE_UI.minOpacity,PHONE_UI.maxOpacity],
- ['tiltSteering','Tilt steering','checkbox'],['haptics','Haptics','checkbox'],
+ ['tiltSteering','Tilt steering','checkbox'],['haptics','Haptics','checkbox'],['replayPrompts','Replay prompts','checkbox'],
+ ['notifications','Notifications',[['all','All'],['important','Important only'],['off','Off']]],
  ['master','Master volume','range',0,1],['engine','Engine volume','range',0,1],
  ['effects','Effects volume','range',0,1],['radioVolume','Radio volume','range',0,1],
  ['engineMode','Engine sound',[['synth',FEATURES.supraEngineAudio?'Default':'Synth'],['samples','Samples']]],
@@ -707,6 +724,8 @@ function renderSettings(){
  for(const [key,label,type,min,max] of settingFields){
   if(!FEATURES.phoneUI&&(key==='uiLayout'||key==='phoneMinimap'||key==='phoneOpacity'))continue;
   if((key==='tiltSteering'&&!canTilt())||(key==='haptics'&&!canVibrate()))continue;
+  if(key==='replayPrompts'&&(!FEATURES.instantReplay||!FEATURES.replayPrompts))continue;
+  if(key==='notifications'&&!FEATURES.notifications)continue;
   if(key==='language'&&!FEATURES.language)continue;
   if(key==='engineMode'&&(!FEATURES.sound||!FEATURES.engineSamples))continue;
   if((key==='neon'||key==='led')&&!FEATURES.bikeMods)continue;
@@ -721,6 +740,8 @@ function renderSettings(){
   input.oninput=()=>{
    settings[key]=type==='range'?Number(input.value):type==='checkbox'?input.checked:input.value;
    storeSettings();
+   if(key==='replayPrompts'&&!settings.replayPrompts)dismissReplayPrompt();
+   if(key==='notifications')refreshNotifications();
    if(key==='language'){refreshLanguage();sendTiltSettings();renderSettings();byId('setting-language').focus();}
    if(key==='autoQuality'){applyQualityPreset(settings.quality);resize();}
    if(key==='quality'){byId('qualitySelect').value=input.value;applyQualityPreset(input.value);resize();}
@@ -774,7 +795,7 @@ function renderTutorial(){
  byId('tutorialContinue').hidden=byId('tutorialIntro').hidden=!introducing;
  if(!tip.hidden&&introducing){
   byId('tutorialStep').textContent='How to play';
-  byId('tutorialIntro').textContent=touch?TUTORIAL.touchIntro:TUTORIAL.keyboardIntro;
+  byId('tutorialIntro').textContent=FEATURES.notifications?(touch?TUTORIAL.touchBrief:TUTORIAL.keyboardBrief):(touch?TUTORIAL.touchIntro:TUTORIAL.keyboardIntro);
  }else if(!tip.hidden){
   const [label,...codes]=tutorialSteps[tutorialIndex];
   byId('tutorialStep').textContent=tr('Tutorial')+' · '+tr(label)+' ('+codes.map(code=>touch?(tutorialTouchLabels[code]||code):keyName(settings.keys[code]||code)).join(' / ')+')';
