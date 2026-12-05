@@ -34,9 +34,10 @@ import {
 import { gameState } from './state.js';
 import { vibrateGame } from './touch.js';
 import { phonePointer } from './phone.js';
+import { placeRideTools } from './phone-ui.js';
 import { playerX, playerYaw, playerZ, poseRider, poseWalker } from './rider.js';
 import {
- gameVersion, onlineError, onlineNetwork, onlinePeerOptions, sampleOnlineLink,
+ gameVersion, onlineError, onlineNetwork, onlinePeerOptions, onlineRelayOnly, sampleOnlineLink,
  setupOnlineDebug, trackOnlineLink, untrackOnlineLink,
 } from './online-network.js';
 
@@ -130,12 +131,7 @@ function syncSplitHud(){
  hud.classList.toggle('is-split',split);
  if(hud.classList.contains('is-solo-race')!==soloRace){
   hud.classList.toggle('is-solo-race',soloRace);
-  const tools=byId('rideTools'),actions=byId('raceActions'),menu=byId('raceMenu'),race=byId('raceModeBtn');
-  const focused=document.activeElement===race;
-  actions.hidden=!soloRace;menu.open=false;
-  if(soloRace){actions.prepend(race);menu.append(tools);}
-  else{actions.before(tools);byId('viewMode').before(race);}
-  if(focused)race.focus();
+  placeRideTools(soloRace);
  }
  for(const id of ['viewMode','photoButton'])byId(id).disabled=split;
  if(split)byId('replayOffer').hidden=true;
@@ -268,8 +264,15 @@ function setupMultiplayer(){
  onlinePeer=null;
  onlineHostConn=null;
  lastOnlineSend=0;
- refreshOnlineDebug=setupOnlineDebug(()=>onlineCode||byId('onlineJoinInput').value);
+ refreshOnlineDebug=setupOnlineDebug(()=>onlineCode||byId('onlineJoinInput').value,()=>onlineState.status);
  window.addEventListener('pagehide',()=>{if(onlinePeer||onlineState.joining)leaveOnlineRoom();});
+ window.addEventListener('online',()=>{
+  if(onlineState.joining&&!onlineState.isHost&&onlinePeer?.open&&!onlineHostConn){
+   clearTimeout(onlineRejoin);onlineRejoin=null;dialOnlineHost(onlineCode);
+  }
+  refreshOnlineDebug();
+ });
+ byId('createOnlineBtn').onclick=ensureOnlineHostPeer;
  {
   const cBtn=byId('copyOnlineUrl');
   if(cBtn)cBtn.onclick=()=>{
@@ -294,7 +297,11 @@ function setupMultiplayer(){
     renderOnlineRoster();
    };
   }
-  if(jBtn)jBtn.onclick=()=>joinOnlineRoom(byId('onlineJoinInput').value);
+  const joinInput=byId('onlineJoinInput');
+  if(jBtn)jBtn.onclick=()=>joinOnlineRoom(joinInput.value);
+  joinInput.addEventListener('keydown',event=>{
+   if(event.key==='Enter'&&!event.repeat&&!onlineState.joining){event.preventDefault();joinOnlineRoom(joinInput.value);}
+  });
   if(lBtn)lBtn.onclick=()=>{leaveOnlineRoom();closeOnlinePanel();};
  }
  window.__onlineTest={validateOnlineMessage,handleValidatedOnlineMessage,joinOnlineRoom,ensureOnlineHostPeer,leaveOnlineRoom,sendOnlineEmote,sendOnlineChat,state:onlineState,slots:onlineSlots};
@@ -707,7 +714,11 @@ function canShareOnline(){
   !host.endsWith('.internal')&&!host.endsWith('.test')&&!/^[\d.]+$/.test(host)&&!host.includes(':');
 }
 function onlineShareUrl(){
- return canShareOnline()&&onlineState.isHost&&onlineState.ready?new URL('/?room='+onlineCode,location.origin).href:'';
+ if(!canShareOnline()||!onlineState.isHost||!onlineState.ready)return '';
+ const url=new URL(location.pathname,location.origin);
+ url.searchParams.set('room',onlineCode);
+ if(onlineRelayOnly())url.searchParams.set('relay','1');
+ return url.href;
 }
 async function shareOnlineRoom(){
  const url=onlineShareUrl();if(!url)return;
@@ -791,6 +802,7 @@ function renderOnlinePanel(){
  for(const id of ['onlineQr','onlineUrl','copyOnlineUrl','shareOnlineUrl'])byId(id).hidden=!url;
  if(url)renderQrInto('onlineQr',url);
  byId('retryOnlineBtn').hidden=!onlineState.retry;
+ byId('createOnlineBtn').hidden=onlineState.joining||Boolean(onlinePeer);
  byId('onlineJoinBtn').disabled=onlineState.joining;
  byId('onlineRideBtn').hidden=!onlineState.ready&&!onlineState.connected;
  byId('leaveOnlineBtn').hidden=!onlinePeer&&!onlineState.joining;
@@ -948,7 +960,7 @@ function handleValidatedOnlineMessage(senderId,msg){
  }
 }
 
-let onlineAttempt=0,onlineDeadline,onlineHeartbeat,onlineRejoin,onlineSignalRetry;
+let onlineAttempt=0,onlineDeadline,onlineHeartbeat,onlineRejoin,onlineSignalRetry,onlineIceRefresh;
 let onlineWasConnected=false,onlineHostMissing=false,joinAfterWelcome=false;
 let refreshOnlineDebug=()=>{};
 
@@ -979,10 +991,12 @@ function setOnlineStatus(status){
 }
 function onlineStop(message,retry=null){
  const wasInRoom=onlineWasConnected;
+ const wasHosting=onlineState.isHost&&onlineState.connected;
  onlineError(message);
  leaveOnlineRoom(false,false);
  onlineState.retry=retry;
  setOnlineStatus(message);
+ if(wasHosting&&gameState.mode==='ride')showToast(message);
  if(wasInRoom&&gameState.mode==='ride'&&byId('settingsScreen').hidden){
   dialog('pause');
   showOnlinePanel(null,false);
@@ -1084,6 +1098,7 @@ function attachOnlineToHost(conn,code){
    link.version=msg.version;link.accepted=true;
    onlineWasConnected=true;onlineHostMissing=false;
    clearTimeout(onlineDeadline);onlineDeadline=null;
+   clearTimeout(onlineRejoin);onlineRejoin=null;
    handleValidatedOnlineMessage('host',msg);
    setOnlineStatus('Connected to room '+code+'.');
    if(joinAfterWelcome&&gameState.mode==='online')rideOnlineRoom();
@@ -1102,30 +1117,37 @@ function attachOnlineToHost(conn,code){
   clearAllOnlineSlots();
   if(onlineWasConnected){
    onlineState.joining=true;
-   setOnlineStatus('Connection lost. Reconnecting to '+code+'?');
+   const status='Connection lost. Reconnecting to '+code+'…';
+   if(!onlineDeadline&&gameState.mode==='ride')showToast(status);
+   setOnlineStatus(status);
    scheduleOnlineDeadline(false,code);
   }
-  if(!onlineRejoin)onlineRejoin=setTimeout(()=>{
-   onlineRejoin=null;
-   if(onlinePeer?.open&&!onlineHostConn)dialOnlineHost(code);
-  },ONLINE_ROAM.retryMs);
+  scheduleOnlineRejoin(code);
  }
  conn.on('close',drop);conn.on('error',drop);
  link.expire=()=>drop(new Error('Heartbeat timed out'));
 }
+function scheduleOnlineRejoin(code){
+ if(onlineRejoin)return;
+ onlineRejoin=setTimeout(()=>{
+  onlineRejoin=null;
+  if(onlinePeer?.open&&!onlineHostConn)dialOnlineHost(code);
+ },ONLINE_ROAM.retryMs);
+}
 function dialOnlineHost(code){
  try{
-  const conn=onlinePeer.connect(ONLINE_ROAM.prefix+code,{reliable:false});
-  if(conn)attachOnlineToHost(conn,code);
+  const conn=onlinePeer.connect(ONLINE_ROAM.prefix+code,{reliable:true});
+  if(conn){attachOnlineToHost(conn,code);return;}
  }catch(error){onlineError('Could not start room connection: '+error.message);}
+ scheduleOnlineRejoin(code);
 }
 function scheduleOnlineDeadline(host,code){
  if(onlineDeadline)return;
  onlineDeadline=setTimeout(()=>{
   const message=onlineHostMissing?'Host left':onlineWasConnected?'Reconnection timed out. Check your internet connection and try again.':
-   'Connection timed out after 15 seconds. Check your internet connection and try again.';
+   'Connection timed out. Open Network diagnostics (F6) and check your connection.';
   onlineStop(message,host?ensureOnlineHostPeer:()=>joinOnlineRoom(code));
- },ONLINE_ROAM.timeoutMs);
+ },onlineWasConnected?ONLINE_ROAM.reconnectTimeoutMs:ONLINE_ROAM.timeoutMs);
 }
 function tickOnlineHeartbeat(){
  const now=performance.now();
@@ -1148,16 +1170,48 @@ function newOnlineCode(){
 }
 async function startOnlinePeer(host,code){
  const attempt=++onlineAttempt;
+ const relayOnly=onlineRelayOnly(),retry=host?ensureOnlineHostPeer:()=>joinOnlineRoom(code);
  onlineState.retry=null;onlineState.isHost=host;onlineState.joining=true;onlineState.myId=host?'host':'';
- onlineNetwork.signal='connecting';onlineNetwork.ice='Fetching ICE credentials?';
+ onlineNetwork.signal='connecting';onlineNetwork.ice='Fetching ICE credentials…';
  onlineNetwork.lastLinks.length=0;
- setOnlineStatus(host?'Creating room?':'Joining room '+code+'?');
+ setOnlineStatus(host?'Creating room…':'Joining room '+code+'…');
  scheduleOnlineDeadline(host,code);
  try{
-  const [{Peer},{options,source}]=await Promise.all([loadPeer(),onlinePeerOptions()]);
+  const [{Peer},ice]=await Promise.all([loadPeer(),onlinePeerOptions(relayOnly)]);
   if(attempt!==onlineAttempt)return;
+  const {options,source}=ice;
+  let turnExpiresAt=ice.turnExpiresAt;
   onlineNetwork.ice=source;
-  if(source.startsWith('STUN only'))onlineError(source);
+  if(!turnExpiresAt)onlineError(source);
+  if(relayOnly&&!turnExpiresAt){onlineStop('Relay-only test requires working TURN credentials.',retry);return;}
+  function scheduleIceRefresh(delay){
+   onlineIceRefresh=setTimeout(async()=>{
+    const next=await onlinePeerOptions(relayOnly);
+    if(attempt!==onlineAttempt)return;
+    if(next.turnExpiresAt){
+     turnExpiresAt=next.turnExpiresAt;
+     options.config=next.options.config;
+     if(onlinePeer)onlinePeer.options.config=options.config;
+     for(const {pc} of onlineNetwork.links.values())if(pc&&pc.signalingState!=='closed'){
+      try{pc.setConfiguration({...pc.getConfiguration(),...options.config});}
+      catch{onlineError('Could not refresh TURN on an active peer connection');}
+     }
+     onlineNetwork.ice=next.source;
+    }else{
+     onlineError('TURN refresh: '+next.source);
+     onlineNetwork.ice=turnExpiresAt>Date.now()?'TURN refresh failed; current credentials still valid':next.source;
+     if(turnExpiresAt<=Date.now()&&!relayOnly){
+      options.config=next.options.config;
+      if(onlinePeer)onlinePeer.options.config=options.config;
+     }
+    }
+    refreshOnlineDebug();
+    scheduleIceRefresh(next.turnExpiresAt?iceRefreshDelay():ONLINE_ROAM.iceRetryMs);
+   },delay);
+  }
+  const iceRefreshDelay=()=>Math.max(ONLINE_ROAM.retryMs,turnExpiresAt-Date.now()-ONLINE_ROAM.iceRefreshLeadMs);
+  scheduleIceRefresh(turnExpiresAt?iceRefreshDelay():ONLINE_ROAM.iceRetryMs);
+  let opened=false;
   function createPeer(){
    const peer=new Peer(host?ONLINE_ROAM.prefix+onlineCode:'r'+newOnlineCode()+newOnlineCode()+newOnlineCode(),{...options,debug:0});
    onlinePeer=peer;
@@ -1165,6 +1219,7 @@ async function startOnlinePeer(host,code){
    peer.on('open',()=>{
     if(!current())return;
     onlineNetwork.signal='open';
+    opened=true;
     if(host){
      clearTimeout(onlineDeadline);onlineDeadline=null;
      onlineState.ready=onlineState.connected=true;onlineState.joining=false;
@@ -1187,25 +1242,21 @@ async function startOnlinePeer(host,code){
    peer.on('disconnected',()=>{
     if(!current())return;
     onlineNetwork.signal='disconnected';onlineError('PeerJS signaling disconnected');
+    if(host&&opened){onlineState.ready=false;setOnlineStatus('Room '+onlineCode+' is reconnecting to signaling…');}
     refreshOnlineDebug();scheduleSignalRetry();
    });
    peer.on('error',error=>{
     if(!current())return;
     onlineError('PeerJS: '+(error.type||error.message));
-    if(host&&error.type==='unavailable-id'&&!onlineState.ready){
+    if(host&&error.type==='unavailable-id'&&!opened){
      onlinePeer=null;peer.destroy();onlineCode=newOnlineCode();createPeer();return;
     }
     if(!host&&error.type==='peer-unavailable'){
-     if(!onlineWasConnected)onlineStop('Room not found',()=>joinOnlineRoom(code));
-     else if(!onlineState.connected&&!onlineRejoin){
+     if(!onlineWasConnected)onlineStop('Room not found',retry);
+     else if(!onlineState.connected){
       onlineHostMissing=true;
-      onlineRejoin=setTimeout(()=>{
-      onlineRejoin=null;
-      if(current()&&peer.open){
-       if(onlineHostConn){const stale=onlineHostConn;onlineHostConn=null;disposeOnlineConnection(stale);}
-       dialOnlineHost(code);
-      }
-      },ONLINE_ROAM.retryMs);
+      if(onlineHostConn){const stale=onlineHostConn;onlineHostConn=null;disposeOnlineConnection(stale);}
+      scheduleOnlineRejoin(code);
      }
      return;
     }
@@ -1216,8 +1267,7 @@ async function startOnlinePeer(host,code){
    peer.on('close',()=>{
     if(!current())return;
     onlineNetwork.signal='closed';
-    if(host&&onlineState.ready)onlineStop('Room signaling closed. Create a new room to keep playing online.',ensureOnlineHostPeer);
-    else refreshOnlineDebug();
+    onlineStop(host?'Room signaling closed. Create a new room to keep playing online.':'Room signaling closed. Retry joining the room.',retry);
    });
   }
   createPeer();
@@ -1225,7 +1275,7 @@ async function startOnlinePeer(host,code){
   if(attempt!==onlineAttempt)return;
   onlineNetwork.signal='error';
   onlineError(error.message);
-  onlineStop('Could not start WebRTC. Check your browser and connection.',host?ensureOnlineHostPeer:()=>joinOnlineRoom(code));
+  onlineStop('Could not start WebRTC. Check your browser and connection.',retry);
  }
 }
 function ensureOnlineHostPeer(){
@@ -1236,8 +1286,8 @@ function ensureOnlineHostPeer(){
 function joinOnlineRoom(code){
  if(!FEATURES.onlineFreeRoam||!FEATURES.phoneOnlineRooms&&handheldPhone)return;
  const clean=String(code||'').trim().toUpperCase();
- if(!/^[A-HJ-NP-Z2-9]{4,6}$/.test(clean)){
-  setOnlineStatus('Room not found. Check the room code and try again.');return;
+ if(clean.length!==ONLINE_ROAM.codeLength||[...clean].some(char=>!ONLINE_ROAM.codeAlphabet.includes(char))){
+  setOnlineStatus('Invalid room code. Enter all '+ONLINE_ROAM.codeLength+' characters from the invite.');return;
  }
  leaveOnlineRoom(false);
  settings.onlineName=cleanOnlineName(byId('onlineName').value,player||PERSONAL.name);
@@ -1248,8 +1298,8 @@ function joinOnlineRoom(code){
 }
 function leaveOnlineRoom(restartHost=false,notify=true){
  onlineAttempt++;
- clearTimeout(onlineDeadline);clearTimeout(onlineRejoin);clearTimeout(onlineSignalRetry);clearInterval(onlineHeartbeat);
- onlineDeadline=onlineRejoin=onlineHeartbeat=onlineSignalRetry=null;
+ clearTimeout(onlineDeadline);clearTimeout(onlineRejoin);clearTimeout(onlineSignalRetry);clearTimeout(onlineIceRefresh);clearInterval(onlineHeartbeat);
+ onlineDeadline=onlineRejoin=onlineHeartbeat=onlineSignalRetry=onlineIceRefresh=null;
  if(notify&&onlineState.connected)broadcastOnlineMessage({type:onlineState.isHost?'hostLeft':'leave',id:onlineState.myId});
  const links=[...onlineNetwork.links.keys()],peer=onlinePeer;
  onlineClientConns.clear();onlineHostConn=null;onlinePeer=null;

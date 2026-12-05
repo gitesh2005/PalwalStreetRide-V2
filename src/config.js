@@ -104,7 +104,7 @@ const FEATURES={...APP_FEATURES,freeRoam:true,softBoundary:true,chunkScenery:tru
  vehicles:true,seatDebug:true,parkTerrainFixes:true,uniqueJumps:true,saveSystem:true,osmMap:true,onlineFreeRoam:true,onlineNetworkDebug:true,phoneOnlineRooms:true,splitScreen:true,economy:true,fuelService:true,activities:true,livingWorld:true,
  animatedRider:true,riderPoseSafety:true,riderModel:true,tyreSamples:true,slopes:false,shortcut:true,waypoints:true,resetToRoad:true,sound:true,engineSamples:true,supraEngineAudio:true,localRadio:true,youtubeRadio:true,ambient:true,timeOfDay:true,personalisation:true,signs:true,
  npcs:true,bikeSelection:true,bestTime:true,ghost:true,collectibles:true,cameraModes:true,
- photoMode:true,slowMotion:true,particles:true,skidMarks:true,speedFov:true,touchControls:true,tiltSteering:true,touchCamera:true,haptics:true,phoneExperience:true,shadows:true,autoQuality:true,phoneQuality:true,backgroundPause:true,batteryFrameLimit:true,howToPlay:true,
+ photoMode:true,slowMotion:true,particles:true,skidMarks:true,speedFov:true,touchControls:true,tiltSteering:true,touchCamera:true,haptics:true,phoneExperience:true,phoneUI:true,shadows:true,autoQuality:true,phoneQuality:true,backgroundPause:true,batteryFrameLimit:true,howToPlay:true,
  phoneController:true,horn:true,traffic:true,walkMode:true,weather:true,race:true,raceHudLayout:true,clipRecording:true,festival:true,
  gamepad:true,garage:true,stuntPark:true,achievements:true,radio:true,settings:true,loadingScreen:true,tutorial:true,language:true,helmetCam:true,drift:true,instantReplay:true,replayAudio:true,replayHighlights:true,bulletEngineAudio:true,laneLifeV2:true,easterEggs:true,landmarkBoards:true,scoreCard:true,bikeMods:true};
 const SCORE_CARD={width:1080,height:780,photoHeight:460,margin:46,ink:'#fff3d0',paper:'#182723',accent:'#ffd479'};
@@ -223,11 +223,12 @@ const AUDIO_MIX={
  horn:{notes:[520,650],shape:'triangle',filter:1800,gain:.28,width:.105,gap:.042,attack:.012,release:.034},
  envelopeFloor:.0001
 };
+const PHONE_UI={maxShortSide:500,badgeWidth:170,badgeHeight:56,opacity:.82,minOpacity:.35,maxOpacity:1,stoppedSpeed:.5};
 const TOUCH={buttonSize:56,maxButtonSize:76,steerMin:.5,steerMax:1,deadZone:3,tiltRange:28,
  yawLimit:.48,yawPerPixel:.004,yawReturn:6,hardLandingSpeed:5,lowFuel:15,
  vibration:{crash:[45,30,70],hardLanding:35,coin:18,nitro:30,lowFuel:[20,40,20]}};
 const SETTINGS={key:'palwal-settings-v1',tutorialKey:'palwal-tutorial-v1',tiltMin:.3,tiltMax:2.5,
- defaults:{...AUDIO_MIX.defaults,radioStation:'lofi',onlineName:'',tilt:1,invert:false,tiltSteering:false,leftHanded:false,touchSize:TOUCH.buttonSize,touchSensitivity:1,haptics:true,showTouchButtons:true,quality:null,autoQuality:true,route:null,mapSource:MAP_SOURCE.mode,mapHeading:false,shake:true,language:'en',neon:'',led:BIKE_MODS.defaultLed},
+ defaults:{...AUDIO_MIX.defaults,radioStation:'lofi',onlineName:'',tilt:1,invert:false,tiltSteering:false,leftHanded:false,touchSize:TOUCH.buttonSize,touchSensitivity:1,haptics:true,showTouchButtons:true,uiLayout:'auto',phoneMinimap:true,phoneOpacity:PHONE_UI.opacity,quality:null,autoQuality:true,route:null,mapSource:MAP_SOURCE.mode,mapHeading:false,shake:true,language:'en',neon:'',led:BIKE_MODS.defaultLed},
  keys:{KeyW:'Accelerate',KeyS:'Brake / reverse',KeyA:'Steer left',KeyD:'Steer right',Space:'Jump',KeyN:'Nitro',
   KeyB:'Handbrake',KeyH:'Horn',KeyC:'Camera',KeyE:'Walk / roll right',KeyQ:'Roll left',ShiftLeft:'Wheelie',ControlLeft:'Stoppie'},
  reserved:['Escape','F1','F2','F3','Backspace','Equal','NumpadAdd','Minus','NumpadSubtract','KeyP','KeyV','KeyF','KeyR','KeyM','KeyK','KeyT','KeyY','Tab','Enter'],
@@ -528,7 +529,8 @@ const RACE={sendRate:20,prefix:'palwal-race-',interpRate:14,defaultOpponentColor
 const ONLINE_ROAM={
  maxNameLength:16,roomIdLength:24,positionMargin:50,minY:-10,maxY:120,minSpeed:-50,maxSpeed:120,
  maxPlayers:4,prefix:'palwal-roam-',sendRate:20,bufferMs:100,extrapolateMs:120,poseHistory:12,staleMs:2000,
- timeoutMs:15000,heartbeatMs:2000,silenceMs:10000,retryMs:1500,iceFetchMs:4000,errorLimit:10,rejectionDelayMs:150,
+ timeoutMs:20000,reconnectTimeoutMs:40000,heartbeatMs:2000,silenceMs:10000,retryMs:1500,iceFetchMs:5000,
+ iceRefreshLeadMs:60000,iceRetryMs:30000,errorLimit:10,rejectionDelayMs:150,
  collisionRadius:1.25,collisionHeight:1.1,collisionDrag:5,collisionMinSpeed:.8,teleportDistance:20,
  codeLength:6,codeAlphabet:'ABCDEFGHJKLMNPQRSTUVWXYZ23456789',
  iceEndpoint:'/.netlify/functions/ice',
@@ -768,7 +770,7 @@ export {
  ACHIEVEMENTS, ACTIVITIES, AUDIO_MIX, BIKES, BIKE_MODS, CAMERA, CLIP, COLLISION, COLONY,
  DRIFT, EASTER_EGGS, ECONOMY, EXTRAS, FEATURES, FESTIVAL, FX, GAMEPAD, HELMET_CAM, HORN,
  JUMPS, LANDMARKS, LANE_HALF, LANE_LIFE, LANE_WIDTH, LIFE, LIGHTING, LIVING_WORLD, MAP_SOURCE,
- ONLINE_ROAM, PALWAL_PARK, PERFORMANCE, PERSONAL, PHONE_CONTROLLER, QUALITY, RACE,
+ ONLINE_ROAM, PALWAL_PARK, PERFORMANCE, PERSONAL, PHONE_CONTROLLER, PHONE_UI, QUALITY, RACE,
  REPLAY, RIDER, ROAD_NETWORK, SAVE_CONFIG, SCORE_CARD, SETTINGS, SHOP, SPEED_CONFIG, STATIONS,
  STUNT_CONFIG, STUNT_PARK, SURFACES, TOUCH, TEXT, TRAFFIC, TUTORIAL, VEHICLES, WALK, WEATHER, WORLD,
  settings, settingsLoad, settingsSave, tr,

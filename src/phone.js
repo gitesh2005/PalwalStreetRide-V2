@@ -2,6 +2,7 @@ import { FEATURES } from './config.js';
 import { resize } from './render.js';
 import { gameState } from './state.js';
 import { showToast } from './ui.js';
+import { isPhoneLayout } from './phone-ui.js';
 import { byId } from './world.js';
 
 export const phonePointer=matchMedia('(pointer: coarse)');
@@ -33,6 +34,7 @@ export function setupPhoneExperience(){
  },{passive:true});
  document.addEventListener('visibilitychange',requestWakeLock);
  function preventPlayGesture(event){
+  if(isPhoneLayout()&&event.target.closest?.('#phoneMenuPanel'))return;
   if(playing()&&event.cancelable&&!event.target.closest?.('#radioPanel,#radioVideoPanel'))event.preventDefault();
  }
  for(const type of ['touchmove','gesturestart','gesturechange','gestureend']){

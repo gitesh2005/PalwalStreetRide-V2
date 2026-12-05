@@ -3,7 +3,7 @@ import {
 } from './audio.js';
 import {
  ACHIEVEMENTS, ACTIVITIES, BIKES, BIKE_MODS, COLONY, EASTER_EGGS, ECONOMY, FEATURES, JUMPS,
- PERSONAL, PHONE_CONTROLLER, QUALITY, RACE, ROAD_NETWORK, SCORE_CARD, SETTINGS, SHOP,
+ PERSONAL, PHONE_CONTROLLER, PHONE_UI, QUALITY, RACE, ROAD_NETWORK, SCORE_CARD, SETTINGS, SHOP,
  STUNT_PARK, TEXT, TOUCH, TUTORIAL, VEHICLES, WALK, WORLD, settings, settingsLoad,
  settingsSave, tr,
 } from './config.js';
@@ -45,6 +45,7 @@ import {
 } from './world.js';
 import { gameState } from './state.js';
 import { phonePointer } from './phone.js';
+import { isPhoneLayout, updatePhoneHudLayout, updatePhoneLayout } from './phone-ui.js';
 import { calibrateTilt, canTilt, canVibrate, syncTouchSettings } from './touch.js';
 
 let
@@ -508,7 +509,12 @@ function updateHud(drawMap=true){
  byId('pickups').textContent=(FEATURES.collectibles?tr('Coins')+' '+gameState.pickups+'/'+coins.length:'')+(FEATURES.uniqueJumps?' · '+tr('Jumps')+' '+progressState.jumps.size+'/'+JUMPS.length:'');
  byId('parkBest').textContent=FEATURES.stuntPark?(inStuntPark(px,pz)?tr('Stunt Park')+' · '+tr('Best')+' '+gameState.parkBestCombo:(gameState.parkBestCombo?tr('Park Best')+' '+gameState.parkBestCombo:'')):'';
  const nearSwitch=FEATURES.vehicles&&!isTwoPlayer()?nearestParkedVehicle(px,pz,gameState.walking?Math.max(WALK.boardDistance,VEHICLES.switchDistance):VEHICLES.switchDistance):null;
- byId('careful').textContent=gameState.turnBackTimer>0?tr('Turn back'):gameState.notice>0?tr('Careful!'):(nearSwitch?tr('Press {0} for {1}',currentKey('KeyE'),tr(nearSwitch.spec.label)):(gameState.walking&&Math.hypot(gameState.walkX-gameState.posX,gameState.walkZ-gameState.posZ)<=WALK.boardDistance?tr('Press {0} to ride',currentKey('KeyE')):''));
+ if(isPhoneLayout()){
+  const stoppedOnVehicle=p1.activeVehicle&&Math.abs(p1.velocity)<=PHONE_UI.stoppedSpeed;
+  const walkAvailable=gameState.walking||(!p1.stunt.air&&Boolean(nearSwitch||stoppedOnVehicle));
+  updatePhoneHudLayout(p1.stunt.air,walkAvailable,raceState.connected);
+ }
+ byId('careful').textContent=gameState.turnBackTimer>0?tr('Turn back'):gameState.notice>0?tr('Careful!'):isPhoneLayout()?'':(nearSwitch?tr('Press {0} for {1}',currentKey('KeyE'),tr(nearSwitch.spec.label)):(gameState.walking&&Math.hypot(gameState.walkX-gameState.posX,gameState.walkZ-gameState.posZ)<=WALK.boardDistance?tr('Press {0} to ride',currentKey('KeyE')):''));
  byId('nitro').value=nitroCharge;
  const fw=byId('fuelWrap'),fb=byId('fuelBar'),fp=byId('fuelPct');
  if(fw&&fb&&fp){
@@ -633,6 +639,12 @@ function setupSettings(){
  gameState.rebindKey='';
  settingsReturn='';
  settingsFocus=null;
+ if(FEATURES.phoneUI){
+  const phoneHelp=document.createElement('p');
+  phoneHelp.className='phone-ui-only';
+  phoneHelp.textContent='Steer with the arrows and hold Gas or Brake. Tap Jump, then use the stunt buttons in the air. Tap Walk to get off when stopped or to get on a nearby vehicle.';
+  byId('helpText').append(phoneHelp);
+ }
  for(const id of ['hud','overlay','settingsScreen','loadingScreen','tutorialTip','exitPhoto','replayControls','replayOffer']){
   const walker=document.createTreeWalker(byId(id),NodeFilter.SHOW_TEXT);let node;
   while((node=walker.nextNode()))if(node.nodeValue.trim().replace(/\s+/g,' ') in TEXT.hi)staticText.set(node,node.nodeValue);
@@ -676,8 +688,10 @@ function captureBinding(code){
  gameState.rebindKey='';storeSettings();renderKeySettings();updateControlHints();
 }
 const settingFields=[
+ ['uiLayout','UI layout',[['auto','Auto'],['phone','Phone'],['desktop','Desktop']]],
  ['showTouchButtons','Show touch buttons','checkbox'],['leftHanded','Left-handed controls','checkbox'],
  ['touchSize','Touch button size','range',TOUCH.buttonSize,TOUCH.maxButtonSize],['touchSensitivity','Steering sensitivity','range',TOUCH.steerMin,TOUCH.steerMax],
+ ['phoneMinimap','Show minimap','checkbox'],['phoneOpacity','Control opacity','range',PHONE_UI.minOpacity,PHONE_UI.maxOpacity],
  ['tiltSteering','Tilt steering','checkbox'],['haptics','Haptics','checkbox'],
  ['master','Master volume','range',0,1],['engine','Engine volume','range',0,1],
  ['effects','Effects volume','range',0,1],['radioVolume','Radio volume','range',0,1],
@@ -691,11 +705,13 @@ const settingFields=[
 function renderSettings(){
  const panel=byId('settingsFields');panel.replaceChildren();
  for(const [key,label,type,min,max] of settingFields){
+  if(!FEATURES.phoneUI&&(key==='uiLayout'||key==='phoneMinimap'||key==='phoneOpacity'))continue;
   if((key==='tiltSteering'&&!canTilt())||(key==='haptics'&&!canVibrate()))continue;
   if(key==='language'&&!FEATURES.language)continue;
   if(key==='engineMode'&&(!FEATURES.sound||!FEATURES.engineSamples))continue;
   if((key==='neon'||key==='led')&&!FEATURES.bikeMods)continue;
   const row=document.createElement('label'),input=document.createElement(Array.isArray(type)?'select':'input');
+  if(key==='phoneMinimap'||key==='phoneOpacity')row.classList.add('phone-ui-only');
   input.id='setting-'+key;
   if(Array.isArray(type)){
    for(const option of type){const [value,name]=Array.isArray(option)?option:[option,option];input.add(new Option(tr(name),value));}
@@ -711,6 +727,7 @@ function renderSettings(){
    if(key==='engineMode')prepareSamples();
    if(key==='tiltSteering'&&settings.tiltSteering)calibrateTilt();
    if(key==='leftHanded'||key==='touchSize'||key==='showTouchButtons')syncTouchSettings();
+   if(key==='uiLayout'||key==='phoneMinimap'||key==='phoneOpacity'){updatePhoneLayout();renderTutorial();}
    if(key==='mapHeading')updateMinimap(playerX(),playerZ(),playerYaw(),isTwoPlayer());
    if(key==='mapSource')showToast('Reload page to switch map source',2.6);
    if(key==='tilt'||key==='invert')sendTiltSettings();
@@ -727,7 +744,9 @@ function renderSettings(){
 function openSettings(){
  if(!FEATURES.settings||!['ride','pause','setup'].includes(gameState.mode))return;
  toggleRadioPanel(false);
- settingsReturn=gameState.mode;settingsFocus=document.activeElement;gameState.mode='settings';clearInput();updateEngine();
+ settingsReturn=gameState.mode;settingsFocus=document.activeElement;
+ if(isPhoneLayout()&&byId('phoneMenuPanel').contains(settingsFocus))settingsFocus=byId('phoneMenu');
+ gameState.mode='settings';clearInput();updateEngine();
  byId('tutorialTip').hidden=true;byId('overlay').inert=byId('hud').inert=true;byId('settingsScreen').hidden=false;renderSettings();
  const title=byId('settingsTitle');title.parentElement.scrollTop=0;title.focus({preventScroll:true});
 }
@@ -751,7 +770,7 @@ let tutorialIndex=-1,tutorialRequested=false;
 function renderTutorial(){
  const tip=byId('tutorialTip');
  tip.hidden=tutorialIndex===-1||gameState.mode!=='ride';
- const introducing=tutorialIndex===-2,touch=phonePointer.matches&&settings.showTouchButtons;
+ const introducing=tutorialIndex===-2,touch=(isPhoneLayout()||phonePointer.matches)&&settings.showTouchButtons;
  byId('tutorialContinue').hidden=byId('tutorialIntro').hidden=!introducing;
  if(!tip.hidden&&introducing){
   byId('tutorialStep').textContent='How to play';

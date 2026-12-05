@@ -1,0 +1,371 @@
+body:not(.layout-phone) .phone-ui-only {
+ display: none !important;
+}
+
+.layout-phone {
+ --phone-top: calc(8px + var(--safe-top));
+ --phone-right: calc(8px + var(--safe-right));
+ --phone-bottom: calc(8px + var(--safe-bottom));
+ --phone-left: calc(8px + var(--safe-left));
+ --phone-drive-bottom: max(var(--phone-bottom), calc(var(--phone-badge-height) + 8px));
+ --phone-hit: max(52px, calc(var(--touch-size, 56px) - 8px));
+ --phone-steer: max(64px, var(--touch-size, 56px));
+ --phone-gap: 6px;
+ --phone-menu-clearance: calc(max(var(--phone-left), var(--phone-right)) + 4 * var(--phone-hit) + 3 * var(--phone-gap) + 4px);
+ --phone-steer-clearance: calc(100vw - var(--phone-left) - 2 * var(--phone-steer) - var(--phone-gap) - var(--phone-badge-width));
+ --phone-steer-bottom: calc(var(--phone-drive-bottom) - clamp(0px, var(--phone-steer-clearance), var(--phone-drive-bottom) - var(--phone-bottom)));
+ --phone-speed-bottom: calc(var(--phone-drive-bottom) + var(--phone-hit) + 10px);
+ --phone-button-bg: rgba(36, 48, 44, var(--phone-opacity));
+}
+
+@media (orientation: portrait) {
+ .layout-phone > :not(#rotatePhone) { display: none !important; }
+ .layout-phone #rotatePhone {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: max(24px, var(--phone-top)) max(24px, var(--phone-right))
+   max(24px, var(--phone-bottom)) max(24px, var(--phone-left));
+  background: #202b28;
+  text-align: center;
+  font-weight: 800;
+ }
+}
+
+.layout-phone button {
+ min-width: 52px;
+ min-height: 52px;
+ white-space: nowrap;
+ overflow: hidden;
+ text-overflow: ellipsis;
+ user-select: none;
+ -webkit-user-select: none;
+ -webkit-touch-callout: none;
+}
+.layout-phone #hud { user-select: none; -webkit-user-select: none; }
+.layout-phone :is(.desktop-ui-only, .brand, .controls, #livingHud, #gamepadBadge, #keySettings, #resetKeys),
+.layout-phone #helpText > :not(.phone-ui-only) {
+ display: none !important;
+}
+
+.layout-phone #hud .topbar,
+.layout-phone #hud .top-right {
+ position: static;
+ display: contents;
+}
+.layout-phone #hud .top-controls {
+ position: absolute;
+ top: var(--phone-top);
+ right: var(--phone-right);
+ z-index: 7;
+ display: flex;
+ flex-wrap: nowrap;
+ gap: var(--phone-gap);
+}
+.layout-phone :is(#phoneMenu, #pause) {
+ height: 52px;
+ min-width: 52px;
+ padding: 0 10px;
+ border: 1px solid #ffffff55;
+ border-radius: 9px;
+ background: var(--phone-button-bg);
+ font: 700 13px system-ui;
+ pointer-events: auto;
+}
+.layout-phone #phoneMenuPanel {
+ position: fixed;
+ top: calc(var(--phone-top) + 58px);
+ left: 50%;
+ transform: translateX(-50%);
+ width: min(284px, 48vw, max(128px, calc(100vw - 2 * var(--phone-menu-clearance))));
+ max-height: max(68px, calc(100dvh - var(--phone-top) - var(--phone-speed-bottom) - 104px));
+ overflow: auto;
+ padding: 6px;
+ border: 1px solid #fff5;
+ border-radius: 9px;
+ background: #202b28fa;
+ box-shadow: 0 4px 14px #0005;
+ pointer-events: auto;
+ overscroll-behavior: contain;
+ touch-action: pan-y;
+}
+.layout-phone #phoneMenuPanel .tools {
+ display: grid;
+ grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr));
+ gap: 4px;
+}
+.layout-phone #phoneMenuPanel button {
+ width: 100%;
+ max-width: none;
+ padding-inline: 8px;
+ font: 700 13px system-ui;
+ touch-action: pan-y;
+}
+.layout-phone #phoneMenuPanel #radioBtn { white-space: nowrap; }
+.layout-phone #installHint:not([hidden]) { display: block; padding: 6px; }
+.layout-phone #phoneMenuPanel #installGame { margin-top: 4px; }
+
+.layout-phone #hud .stunts {
+ position: absolute;
+ inset: var(--phone-top) auto auto var(--phone-left);
+ max-width: min(125px, 28vw);
+ padding: 5px 7px;
+ text-align: left;
+ font-size: 10px;
+}
+.layout-phone #hud .stunt-totals { display: inline; }
+.layout-phone .stunts :is(#parkBest, #pickups) { display: none; }
+.layout-phone #hud .top-left {
+ position: absolute;
+ top: var(--phone-top);
+ left: calc(var(--phone-left) + min(130px, 29vw));
+ display: flex !important;
+ gap: 4px;
+}
+.layout-phone :is(#phoneStatus, #onlineRoster) {
+ gap: 6px;
+ padding: 5px;
+}
+.layout-phone #hud:not(.is-split, .phone-online-race) #phoneStatus,
+.layout-phone #hud:has(#onlineRoster:not([hidden])) #phoneStatus {
+ display: none;
+}
+.layout-phone :is(#p1StatusText, #p2StatusText, .online-chip > :not(.online-dot)) {
+ position: absolute;
+ width: 1px;
+ height: 1px;
+ overflow: hidden;
+ clip-path: inset(50%);
+ white-space: nowrap;
+}
+.layout-phone #hud.phone-online-race:not(:has(#onlineRoster:not([hidden]))) #phoneStatus { display: inline-flex; }
+.layout-phone .online-chip { padding: 0; }
+.layout-phone .phone-online-race #phoneStatus .dot { background: #68d89b; }
+
+.layout-phone #hud .mapbox {
+ top: calc(var(--phone-top) + 36px);
+ bottom: auto;
+ left: var(--phone-left);
+ width: 90px;
+ margin: 0;
+ transform: none;
+}
+.layout-phone #hud .mapframe { width: 90px; height: 64px; }
+.layout-phone #phoneMapToggle {
+ position: absolute;
+ inset: 0;
+ width: 100%;
+ border: 0;
+ background: transparent;
+ pointer-events: auto;
+}
+.layout-phone .mapbox :is(.location, #mapLegend),
+.layout-phone.phone-map-off #hud .mapbox { display: none; }
+.layout-phone #hud .mapbox:has(#phoneMapToggle:focus-visible) .mapframe { outline: 2px solid #ffd479; }
+
+.layout-phone #hud .route {
+ position: absolute;
+ top: var(--phone-top);
+ left: 50%;
+ width: min(205px, 34vw);
+ min-width: 0;
+ padding: 7px 9px;
+ transform: translateX(-50%);
+}
+.layout-phone #hud.is-solo-race #waypoint1 {
+ top: calc(var(--phone-top) + 44px);
+ left: 50%;
+ transform: translateX(-50%);
+}
+.layout-phone #hud .speed {
+ --phone-speed-available: var(--phone-speed-room, 122px);
+ --phone-speed-width: min(110px, calc(var(--phone-speed-available) - min(2 * var(--phone-gap), var(--phone-speed-available) * .2)));
+ position: absolute;
+ inset: auto auto var(--phone-bottom) var(--phone-speed-center, 50%);
+ width: var(--phone-speed-width);
+ display: grid;
+ grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+ align-items: center;
+ gap: 0 min(8px, calc(var(--phone-speed-width) * .075));
+ max-width: none;
+ margin: 0;
+ padding: 5px min(8px, calc(var(--phone-speed-width) * .075));
+ overflow: hidden;
+ transform: translateX(-50%);
+ border-radius: 7px;
+ background: #202b28d9;
+ text-align: center;
+}
+.layout-phone .speed strong { font: 800 min(24px, calc(var(--phone-speed-width) * .22))/.95 system-ui; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.layout-phone .speed small { grid-area: 2 / 1; margin: 0; font-size: min(9px, calc(var(--phone-speed-width) * .09)); letter-spacing: .4px; }
+.layout-phone .speed .nitro { grid-area: 1 / 2; }
+.layout-phone .speed .fuel-row { grid-area: 2 / 2; }
+.layout-phone .speed :is(.nitro, .fuel-row) { display: flex; margin: 0; gap: 0; font-size: 0; }
+.layout-phone .speed progress { width: 100%; height: min(5px, calc(var(--phone-speed-width) * .05)); }
+.layout-phone :is(.speed, .race-hud) progress {
+ appearance: none;
+ -webkit-appearance: none;
+ border: 0;
+ border-radius: 4px;
+ background: #ffffff35;
+ color: #75cfde;
+}
+.layout-phone :is(.speed, .race-hud) .fuel-row progress { color: #68d89b; }
+.layout-phone :is(.speed, .race-hud) .fuel-row.low progress { color: #ff7b66; }
+.layout-phone :is(.speed, .race-hud) progress::-webkit-progress-bar { background: transparent; }
+.layout-phone :is(.speed, .race-hud) progress::-webkit-progress-value { border-radius: 4px; background: currentColor; }
+.layout-phone :is(.speed, .race-hud) progress::-moz-progress-bar { border-radius: 4px; background: currentColor; }
+.layout-phone .speed :is(.ticks, .fuel-row span) { display: none; }
+.layout-phone #hud.is-split .speed { display: none; }
+.layout-phone #hud.is-split .race-hud {
+ bottom: calc(var(--phone-drive-bottom) + 2 * var(--phone-hit) + 3 * var(--phone-gap));
+ display: grid;
+ grid-template-columns: auto 52px;
+ align-items: center;
+ gap: 0 8px;
+ max-width: none;
+ padding: 5px 8px;
+ margin: 0;
+ font-size: 9px;
+}
+.layout-phone #p1Hud { left: 25%; right: auto; transform: translateX(-50%); }
+.layout-phone #p2Hud { left: 75%; right: auto; transform: translateX(-50%); }
+.layout-phone .race-hud header { grid-column: 1 / -1; white-space: nowrap; }
+.layout-phone .race-hud > div:has(strong) { grid-row: span 2; white-space: nowrap; }
+.layout-phone .race-hud > div:has(progress) { display: flex; margin: 0; font-size: 0; }
+.layout-phone .race-hud progress { width: 52px; height: 5px; }
+.layout-phone :is(#p1Coins, #p2Coins) { display: none; }
+
+.layout-phone #hud .touch { display: block; position: static; }
+.layout-phone #hud .touch button {
+ width: var(--phone-hit);
+ height: var(--phone-hit);
+ min-width: var(--phone-hit);
+ min-height: var(--phone-hit);
+ padding: 0 3px;
+ border-radius: 12px;
+ background: var(--phone-button-bg);
+ font: 750 11px system-ui;
+}
+.layout-phone #hud .touch button:active { background: #73653e; }
+.layout-phone #hud :is(.touch-steer, .touch-drive, .touch-actions, #phoneStuntPanel) {
+ position: absolute;
+ gap: var(--phone-gap);
+ transform: none;
+}
+.layout-phone #hud .touch-steer {
+ left: var(--phone-left);
+ bottom: var(--phone-steer-bottom);
+}
+.layout-phone #hud .touch .touch-steer :is(button, .walk-stick) {
+ width: var(--phone-steer);
+ height: var(--phone-steer);
+ font-size: 24px;
+}
+.layout-phone .touch .walk-stick { background: var(--phone-button-bg); }
+.layout-phone #hud .touch-drive {
+ right: var(--phone-right);
+ bottom: var(--phone-drive-bottom);
+ display: grid;
+ grid-template-areas: "hand jump horn" "brake gas gas" "nitro gas gas";
+ grid-template-rows: repeat(3, var(--phone-hit));
+ grid-template-columns: repeat(3, var(--phone-hit));
+}
+.layout-phone .touch-drive [data-key="KeyB"] { grid-area: hand; }
+.layout-phone .touch-drive [data-key="Space"] { grid-area: jump; transform: translateY(-6px); }
+.layout-phone .touch-drive #touchHorn { grid-area: horn; }
+.layout-phone .touch-drive [data-key="KeyS"] { grid-area: brake; }
+.layout-phone .touch-drive [data-key="KeyN"] { grid-area: nitro; }
+.layout-phone .touch-drive button::before { display: block; font: 800 15px/1.15 system-ui; }
+.layout-phone .touch-drive [data-key="KeyB"]::before { content: "▮▮" / ""; }
+.layout-phone .touch-drive [data-key="Space"]::before { content: "↟" / ""; }
+.layout-phone .touch-drive #touchHorn::before { content: "♪" / ""; }
+.layout-phone .touch-drive [data-key="KeyS"]::before { content: "■" / ""; }
+.layout-phone .touch-drive [data-key="KeyN"]::before { content: "ϟ" / ""; }
+.layout-phone .touch-drive [data-key="KeyW"]::before { content: "▲" / ""; }
+.layout-phone #hud .touch-drive [data-key="KeyW"] {
+ grid-area: gas;
+ align-self: end;
+ justify-self: end;
+ width: calc(var(--touch-size, 56px) + 24px);
+ height: calc(var(--touch-size, 56px) + 24px);
+ font-size: 16px;
+}
+.layout-phone #hud .touch-actions {
+ left: var(--phone-left);
+ bottom: calc(var(--phone-steer-bottom) + var(--phone-steer) + var(--phone-gap));
+ display: flex;
+}
+.layout-phone #hud:not(.phone-walk-available) #touchWalk,
+.layout-phone #hud.is-split :is(.touch-actions, #phoneStuntPanel, #touchHorn, [data-key="KeyB"], [data-key="Space"]) {
+ display: none;
+}
+.layout-phone #hud.is-split .touch-drive { grid-template-rows: 0 repeat(2, var(--phone-hit)); }
+.layout-phone #hud .touch-drive [data-key="KeyB"] { font-size: 10px; }
+.layout-phone #hud #touchCamera { font-size: 19px; }
+.layout-phone #hud #phoneStuntPanel {
+ left: var(--phone-left);
+ bottom: calc(var(--phone-steer-bottom) + var(--phone-steer) + var(--phone-hit) + 2 * var(--phone-gap));
+ display: none;
+}
+.layout-phone #hud:not(.is-split):is(.phone-stunts-open, .phone-airborne) #phoneStuntPanel {
+ display: flex;
+}
+.touch-left-handed .layout-phone #hud .touch-steer,
+.touch-left-handed .layout-phone #hud .touch-actions,
+.touch-left-handed .layout-phone #hud #phoneStuntPanel { left: auto; right: var(--phone-right); }
+.touch-left-handed .layout-phone #hud .touch-steer { bottom: var(--phone-drive-bottom); }
+.touch-left-handed .layout-phone #hud .touch-actions {
+ bottom: calc(var(--phone-drive-bottom) + var(--phone-steer) + var(--phone-gap));
+}
+.touch-left-handed .layout-phone #hud #phoneStuntPanel {
+ bottom: calc(var(--phone-drive-bottom) + var(--phone-steer) + var(--phone-hit) + 2 * var(--phone-gap));
+}
+.touch-left-handed .layout-phone #hud .touch-drive {
+ right: auto;
+ left: var(--phone-left);
+ grid-template-areas: "horn jump hand" "gas gas brake" "gas gas nitro";
+}
+.touch-left-handed .layout-phone #hud .touch-drive [data-key="KeyW"] { justify-self: start; }
+
+.layout-phone :is(#overlay, .settings-layer) {
+ padding: var(--phone-top) var(--phone-right) var(--phone-drive-bottom) var(--phone-left);
+}
+.layout-phone :is(#overlay, .settings-layer) .card {
+ max-height: calc(100dvh - var(--phone-top) - var(--phone-drive-bottom));
+}
+.layout-phone :is(#settingsScreen, #overlay) input[type="range"] { touch-action: pan-x; }
+.layout-phone #settingsFields label { min-height: 52px; }
+.layout-phone :is(#exitPhoto, .radio-panel, #radioVideoPanel) {
+ top: var(--phone-top);
+ right: var(--phone-right);
+}
+.layout-phone .radio-panel { max-height: calc(100dvh - var(--phone-top) - var(--phone-drive-bottom)); }
+.layout-phone #radioVideoPanel { transform: none; }
+.layout-phone .activity-hud { top: calc(var(--phone-top) + 58px); right: var(--phone-right); }
+.layout-phone .context-prompt { bottom: calc(var(--phone-speed-bottom) + 52px); }
+.layout-phone .online-comm {
+ top: var(--phone-top);
+ bottom: auto;
+ left: 50%;
+ max-width: min(320px, 42vw);
+ transform: translateX(-50%);
+ justify-content: center;
+}
+.layout-phone #hud #hudToast { top: 27%; bottom: auto; max-width: 50vw; text-align: center; }
+.layout-phone #hud #replayOffer { top: 24%; bottom: auto; }
+.layout-phone #hud #replayControls { top: auto; bottom: var(--phone-drive-bottom); }
+.layout-phone #tutorialTip { top: 21%; max-width: min(400px, 58vw); }
+.layout-phone.is-replaying #hud > :is(.topbar, .mapbox, .speed, .touch, .race-hud) { display: none; }
+
+@media (max-width: 740px) {
+ .layout-phone {
+  --phone-menu-clearance: calc(max(var(--phone-left), var(--phone-right)) + 3 * var(--phone-hit) + 2 * var(--phone-gap) + 4px);
+ }
+ .layout-phone #hud #phoneStuntPanel { flex-wrap: wrap; width: calc(2 * var(--phone-hit) + var(--phone-gap)); }
+}
+@media (max-width: 620px) {
+ .layout-phone #hud.is-split .mapbox { left: 50%; transform: translateX(-50%); }
+}

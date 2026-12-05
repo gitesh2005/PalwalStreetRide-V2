@@ -38,6 +38,7 @@ import {
  applyGarageLoadout, trafficActors, walkCameraBlocked, worldVehicles,
 } from './vehicles.js';
 import { gameState } from './state.js';
+import { isPhoneLayout } from './phone-ui.js';
 
 let
  coins, dust, grassPool, mudPool, smoke, marks, rainPool, splashPool, smokeWait, dustCursor,
@@ -2022,10 +2023,10 @@ function syncContextPrompt(){
  if(gameState.mode!=='ride'||gameState.gameMode==='race'){wrap.hidden=true;return;}
  if(nearbyStation){
   wrap.hidden=false;
-  btn.textContent='Press G · '+nearbyStation.name;
+  btn.textContent=isPhoneLayout()?nearbyStation.name:'Press G · '+nearbyStation.name;
  }else if(nearbyActivity&&!activeActivity){
   wrap.hidden=false;
-  btn.textContent='Press G · Start '+nearbyActivity.spec.label;
+  btn.textContent=(isPhoneLayout()?'Start ':'Press G · Start ')+nearbyActivity.spec.label;
  }else wrap.hidden=true;
 }
 function updateLivingWorld(dt){

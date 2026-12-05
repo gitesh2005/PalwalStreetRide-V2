@@ -31,6 +31,7 @@ import {
  parkBuilt, parkGroundY, parkedVehicleGround, roadHeight, roadPlacement, wheels, world,
 } from './world.js';
 import { gameState } from './state.js';
+import { isPhoneLayout } from './phone-ui.js';
 
 let
  headlightLens, p2Actor;
@@ -412,7 +413,7 @@ function toggleWalk(){
  gameState.walking=true;gameState.walkX=spot.x;gameState.walkZ=spot.z;gameState.walkYaw=gameState.heading;gameState.walkPhase=0;
  poseWalker(0,0);updateWalkerRoot();setWalkVisuals();
  beginWalkCameraBlend();
- showToast(tr('Walking — press {0} near vehicle to ride',currentKey('KeyE')));
+ showToast(isPhoneLayout()?'Walking · tap Walk near a vehicle to ride':tr('Walking — press {0} near vehicle to ride',currentKey('KeyE')));
 }
 function applyGarageLoadout(syncPickers=true){
  const col=SHOP.colours.find(x=>x.id===garageData.selected.colour)||SHOP.colours[0];

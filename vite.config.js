@@ -1,12 +1,21 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { APP_FEATURES } from './src/app-features.js';
 
 const installFiles = ['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/og-image.png'];
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
-const commit = process.env.COMMIT_REF?.slice(0, 12);
+const versionFiles = [
+  'index.html', 'controller.html', 'package-lock.json', 'vite.config.js',
+  ...readdirSync(new URL('./src', import.meta.url)).filter(file => file.endsWith('.js')).sort().map(file => 'src/' + file),
+];
+const gameHash = createHash('sha256');
+for (const file of versionFiles) {
+  const source = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  gameHash.update(file).update('\0').update(source).update('\0');
+}
+const gameVersion = `${version}-online3+${gameHash.digest('hex').slice(0, 12)}`;
 
 const installableBuild = {
   name: 'palwal-installable-build',
@@ -42,7 +51,7 @@ const installableBuild = {
 };
 
 export default defineConfig({
-  define: { __GAME_VERSION__: JSON.stringify(`${version}-online2${commit ? `+${commit}` : ''}`) },
+  define: { __GAME_VERSION__: JSON.stringify(gameVersion) },
   plugins: [installableBuild],
   build: {
     target: 'es2020',

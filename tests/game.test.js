@@ -5,13 +5,21 @@ import { after, before, test } from 'node:test';
 import { chromium, devices, webkit } from 'playwright';
 import { preview } from 'vite';
 
-let server, browser, safari, baseUrl;
+let server, baselineServer, browser, safari, baseUrl, baselineUrl;
 
 before(async () => {
   await mkdir('verification', { recursive: true });
   server = await preview({ preview: { host: '127.0.0.1', port: 0, strictPort: true } });
   if (!server.httpServer.listening) await once(server.httpServer, 'listening');
   baseUrl = 'http://127.0.0.1:' + server.httpServer.address().port;
+  if (process.env.PALWAL_LAYOUT_BASELINE) {
+    baselineServer = await preview({
+      build: { outDir: process.env.PALWAL_LAYOUT_BASELINE },
+      preview: { host: '127.0.0.1', port: 0, strictPort: true },
+    });
+    if (!baselineServer.httpServer.listening) await once(baselineServer.httpServer, 'listening');
+    baselineUrl = 'http://127.0.0.1:' + baselineServer.httpServer.address().port;
+  }
   browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL,
     args: ['--enable-unsafe-swiftshader'],
@@ -21,12 +29,14 @@ before(async () => {
 after(async () => {
   await safari?.close();
   await browser?.close();
+  await baselineServer?.close();
   await server?.close();
 });
 
 async function openGame(t, { engine = browser, profile = {}, webgl = true, storageState,
-  signal = { peers: new Map(), nextId: 0 }, path = '/', differentBuild = false, publicOrigin = '' } = {}) {
-  const context = await engine.newContext({ baseURL: publicOrigin || baseUrl, viewport: { width: 960, height: 540 }, storageState, ...profile });
+  signal = { peers: new Map(), nextId: 0 }, path = '/', differentBuild = false, publicOrigin = '', iceResponse,
+  origin = baseUrl, freezeScene = false } = {}) {
+  const context = await engine.newContext({ baseURL: publicOrigin || origin, viewport: { width: 960, height: 540 }, storageState, ...profile });
   context.setDefaultTimeout(15_000);
   const errors = [];
   t.after(async () => {
@@ -71,11 +81,11 @@ async function openGame(t, { engine = browser, profile = {}, webgl = true, stora
     socket.onClose(() => { if (peers.get(id) === socket) peers.delete(id); });
     socket.send(JSON.stringify({ type: 'OPEN' }));
   });
-  await context.route('**/.netlify/functions/ice', route => route.fulfill({ json: { error: 'TURN disabled in local test' } }));
+  await context.route('**/.netlify/functions/ice', route => route.fulfill({ json: iceResponse?.() ?? { error: 'TURN disabled in local test' } }));
   if (differentBuild) {
     await context.route('**/assets/game-*.js', async route => {
       const response = await route.fetch();
-      await route.fulfill({ response, body: (await response.text()).replace(/2\.0\.0-online2(?:\+[a-f0-9]+)?/, '0.0.0-test') });
+      await route.fulfill({ response, body: (await response.text()).replace(/\d+\.\d+\.\d+-online3\+[a-f0-9]{12}/, '0.0.0-test') });
     });
   }
   await context.addInitScript(() => {
@@ -83,10 +93,16 @@ async function openGame(t, { engine = browser, profile = {}, webgl = true, stora
     const NativePeerConnection = window.RTCPeerConnection;
     if (!NativePeerConnection) return;
     window.testPeerConnections = [];
+    window.testPeerConfigs = [];
     window.RTCPeerConnection = class extends NativePeerConnection {
       constructor(config) {
-        super({ ...config, iceServers: [] });
+        super({ ...config, iceServers: [], iceTransportPolicy: 'all' });
         window.testPeerConnections.push(this);
+        window.testPeerConfigs.push(config);
+      }
+      setConfiguration(config) {
+        window.testPeerConfigs.push(config);
+        return super.setConfiguration({ ...config, iceServers: [], iceTransportPolicy: 'all' });
       }
       createDataChannel(...args) {
         this.testDataChannel = super.createDataChannel(...args);
@@ -94,6 +110,19 @@ async function openGame(t, { engine = browser, profile = {}, webgl = true, stora
       }
     };
   });
+  if (freezeScene) {
+    await context.addInitScript(() => {
+      // Keep the idle scene and its procedural props identical across the two builds.
+      let seed = 123456789;
+      Math.random = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 2 ** 32;
+      };
+      performance.now = () => 0;
+      const requestFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => requestFrame(() => callback(0));
+    });
+  }
 
   if (!webgl) {
     await context.addInitScript(() => {
@@ -110,11 +139,12 @@ async function openGame(t, { engine = browser, profile = {}, webgl = true, stora
   return { context, page };
 }
 
-async function startRide(page) {
-  await page.locator('#action').click();
+async function startRide(page, touch = false) {
+  const action = touch ? 'tap' : 'click';
+  await page.locator('#action')[action]();
   await page.locator('#overlay').waitFor({ state: 'hidden' });
   const skip = page.locator('#skipTutorial');
-  if (await skip.isVisible()) await skip.click();
+  if (await skip.isVisible()) await skip[action]();
 }
 
 async function waitForSpeed(page, selector, minSpeed) {
@@ -122,6 +152,195 @@ async function waitForSpeed(page, selector, minSpeed) {
     ([id, speed]) => parseInt(document.querySelector(id).textContent, 10) >= speed,
     [selector, minSpeed],
   );
+}
+
+async function assertPhoneHudClear(page, selector) {
+  for (const hud of await page.locator(selector).all()) {
+    assert.equal(await hud.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return [...document.querySelectorAll('#hud button')].every(button => {
+        if (!button.getClientRects().length) return true;
+        const control = button.getBoundingClientRect();
+        return control.right <= box.left || box.right <= control.left ||
+          control.bottom <= box.top || box.bottom <= control.top;
+      });
+    }), true);
+  }
+}
+
+async function inspectRideLayout(page, phone) {
+  return page.evaluate(phone => {
+    const issues = [];
+    const bodyStyle = getComputedStyle(document.body);
+    const probe = document.createElement('div');
+    for (const edge of ['top', 'right', 'bottom', 'left']) {
+      probe.style.setProperty('padding-' + edge, 'var(--safe-' + edge + ')');
+    }
+    probe.hidden = true;
+    document.body.append(probe);
+    const inset = getComputedStyle(probe);
+    const margin = edge => parseFloat(inset.getPropertyValue('padding-' + edge)) + (phone ? 8 : 0);
+    const safe = { top: margin('top'), right: innerWidth - margin('right'),
+      bottom: innerHeight - margin('bottom'), left: margin('left') };
+    probe.remove();
+    const badge = phone ? {
+      left: innerWidth - parseFloat(bodyStyle.getPropertyValue('--phone-badge-width')),
+      top: innerHeight - parseFloat(bodyStyle.getPropertyValue('--phone-badge-height')),
+      right: innerWidth, bottom: innerHeight,
+    } : null;
+    if (phone && (badge.left !== innerWidth - 170 || badge.top !== innerHeight - 56)) {
+      issues.push('Missing the 170 × 56 badge reservation');
+    }
+    const overlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    const inside = (box, area) =>
+      box.left >= area.left && box.top >= area.top && box.right <= area.right && box.bottom <= area.bottom;
+    const label = el => el.id ? '#' + el.id : el.dataset.key || '.' + el.classList[0];
+    const bounds = el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return `(${x.toFixed(1)}, ${y.toFixed(1)}, ${width.toFixed(1)} × ${height.toFixed(1)})`;
+    };
+    const visible = el => el?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+      el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
+    if (phone) {
+      const speed = document.querySelector('#hud .speed');
+      if (!visible(speed)) issues.push('Speed box is hidden');
+      else {
+        const box = speed.getBoundingClientRect();
+        if (box.top < innerHeight * .75) issues.push('Speed box is above the bottom quarter');
+        if (Math.abs(box.bottom - safe.bottom) > 1) issues.push('Speed box is above or below the bottom safe padding');
+        if (Math.abs(box.left + box.width / 2 - innerWidth / 2) > innerWidth * .1) {
+          issues.push('Speed box is more than 10% off centre');
+        }
+      }
+    }
+    const selectors = [
+      '#hud button', '#hud summary', '.brand', '.phone-status', '.stunts', '.mapbox',
+      '.speed', '.controls', '.route', '.race-hud', '.waypoint', '.fuel-service',
+      '.activity-hud', '#hudToast', '#replayControls',
+    ];
+    const elements = [...document.querySelectorAll(selectors.join(','))].filter(visible);
+    for (const [index, element] of elements.entries()) {
+      const box = element.getBoundingClientRect();
+      const name = label(element) + ' ' + bounds(element);
+      if (!inside(box, safe)) issues.push(name + ' crosses the safe area');
+      if (badge && overlap(box, badge)) issues.push(name + ' crosses the badge area');
+      for (const other of elements.slice(index + 1)) {
+        // Box contents, such as the minimap toggle, are part of their own HUD box.
+        if (element.contains(other) || other.contains(element)) continue;
+        if (overlap(box, other.getBoundingClientRect())) {
+          issues.push(name + ' overlaps ' + label(other) + ' ' + bounds(other));
+        }
+      }
+    }
+    for (const key of ['KeyW', 'KeyS', 'KeyN', 'KeyA', 'KeyD']) {
+      const control = document.querySelector('.touch [data-key="' + key + '"]');
+      if (!phone) {
+        if (visible(control)) issues.push(key + ' touch button is visible on desktop');
+        continue;
+      }
+      if (!visible(control)) {
+        issues.push(key + ' touch button is hidden');
+        continue;
+      }
+      const box = control.getBoundingClientRect();
+      for (const [x, y] of [[.5, .5], [.03, .5], [.97, .5], [.5, .03], [.5, .97],
+        [.2, .2], [.8, .2], [.2, .8], [.8, .8]]) {
+        const target = document.elementFromPoint(box.left + x * box.width, box.top + y * box.height);
+        if (!control.contains(target)) {
+          issues.push(key + ' touch button is clipped or obscured at ' + x + ', ' + y);
+        }
+      }
+    }
+    return issues;
+  }, phone);
+}
+
+async function compareDesktopScreenshots(page, before, after) {
+  return page.evaluate(async ([before, after]) => {
+    const pixels = async data => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + data;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    };
+    const [a, b] = await Promise.all([pixels(before), pixels(after)]);
+    if (a.width !== b.width || a.height !== b.height) throw new Error('Screenshot dimensions differ');
+    const threshold = 2;
+    let aboveThreshold = 0;
+    let maxDelta = 0;
+    for (let i = 0; i < a.data.length; i += 4) {
+      const delta = Math.max(Math.abs(a.data[i] - b.data[i]), Math.abs(a.data[i + 1] - b.data[i + 1]),
+        Math.abs(a.data[i + 2] - b.data[i + 2]));
+      if (delta > threshold) aboveThreshold++;
+      maxDelta = Math.max(maxDelta, delta);
+    }
+    return { aboveThreshold, maxDelta, threshold };
+  }, [before.toString('base64'), after.toString('base64')]);
+}
+
+const layoutViewports = [
+  [667, 375, true], [740, 360, true], [800, 360, true], [844, 390, true], [932, 430, true], [1012, 456, true],
+  [1280, 720, false], [1024, 768, false],
+];
+
+for (const [width, height, phone] of layoutViewports) {
+  const size = width + 'x' + height;
+  const layout = phone ? 'phone' : 'desktop';
+  test('ride layout ' + layout + ' ' + size, { timeout: 90_000 }, async t => {
+    const profile = { viewport: { width, height }, isMobile: phone, hasTouch: phone, deviceScaleFactor: 1 };
+    const { page } = await openGame(t, { profile, freezeScene: !phone });
+    assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), phone);
+    await startRide(page, phone);
+    await page.locator('body.layout-' + layout).waitFor();
+    if (phone) {
+      await page.evaluate(() => {
+        // Exercise the same CSS inputs as a landscape notch and home indicator.
+        const root = document.documentElement.style;
+        root.setProperty('--safe-left', '32px');
+        root.setProperty('--safe-right', '24px');
+        root.setProperty('--safe-bottom', '10px');
+      });
+    }
+    const after = await page.screenshot({ path: `verification/layout-${layout}-${size}.png`, scale: 'css' });
+    if (!phone && baselineUrl) {
+      const { page: baselinePage } = await openGame(t, { profile, origin: baselineUrl, freezeScene: true });
+      await startRide(baselinePage);
+      const before = await baselinePage.screenshot({ path: `verification/layout-desktop-before-${size}.png`, scale: 'css' });
+      const diff = await compareDesktopScreenshots(page, before, after);
+      t.diagnostic(size + ' desktop pixel comparison ' + JSON.stringify(diff));
+      assert.equal(diff.maxDelta, 0);
+      for (const issue of await inspectRideLayout(baselinePage, false)) {
+        t.diagnostic('Pre-change layout: ' + issue);
+      }
+    }
+    assert.deepEqual(await inspectRideLayout(page, phone), []);
+    if (phone) {
+      await page.evaluate(() => {
+        const root = document.documentElement;
+        root.classList.add('touch-left-handed');
+      });
+      await page.screenshot({ path: `verification/layout-phone-${size}-left-handed.png`, scale: 'css' });
+      assert.deepEqual(await inspectRideLayout(page, phone), []);
+      if (width === 667) {
+        const speed = page.locator('#hud .speed');
+        const normal = await speed.boundingBox();
+        await page.evaluate(() => {
+          const root = document.documentElement.style;
+          root.setProperty('--safe-left', '116px');
+          root.setProperty('--safe-right', '116px');
+        });
+        await page.screenshot({ path: 'verification/layout-phone-667x375-narrow-gap.png', scale: 'css' });
+        const compact = await speed.boundingBox();
+        assert.ok(compact.width < normal.width && compact.height < normal.height);
+        assert.deepEqual(await inspectRideLayout(page, phone), []);
+      }
+    }
+  });
 }
 
 test('single-player, walking, settings, weather, radio, race and save', { timeout: 90_000 }, async (t) => {
@@ -210,6 +429,17 @@ test('two phone controllers join and the views split', { timeout: 90_000 }, asyn
   await page.locator('#splitDivider').waitFor({ timeout: 35_000 });
   await page.screenshot({ path: 'verification/two-player.png' });
   await secondPhone.mouse.up();
+
+  await page.setViewportSize({ width: 800, height: 360 });
+  await page.locator('#hudSettings').click();
+  await page.locator('#setting-uiLayout').selectOption('phone');
+  await page.locator('#closeSettings').click();
+  await page.locator('body.layout-phone #p2Hud').waitFor();
+  assert.equal(await page.locator('#phoneStatus .dot:visible').count(), 2);
+  assert.deepEqual(await page.locator('.touch button:visible').evaluateAll(buttons =>
+    buttons.map(button => button.dataset.key).sort()), ['KeyA', 'KeyD', 'KeyN', 'KeyS', 'KeyW']);
+  await assertPhoneHudClear(page, '#p1Hud, #p2Hud');
+  await page.screenshot({ path: 'verification/phone-split.png' });
 });
 
 test('Canvas fallback rides without WebGL 2', { timeout: 60_000 }, async (t) => {
@@ -223,7 +453,8 @@ test('Canvas fallback rides without WebGL 2', { timeout: 60_000 }, async (t) => 
 
 for (const [name, slug] of [['iPhone 13', 'iphone-13'], ['Pixel 7', 'pixel-7']]) {
   test(name + ' landscape touch play', { timeout: 90_000 }, async (t) => {
-    const profile = devices[name + ' landscape'];
+    const device = devices[name + ' landscape'];
+    const profile = name === 'Pixel 7' ? { ...device, viewport: { width: 800, height: 360 } } : device;
     const engine = name === 'iPhone 13' ? (safari ??= await webkit.launch()) : browser;
     const { context, page } = await openGame(t, { engine, profile });
     await page.evaluate(() => {
@@ -247,6 +478,8 @@ for (const [name, slug] of [['iPhone 13', 'iphone-13'], ['Pixel 7', 'pixel-7']])
     assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true);
     await page.setViewportSize(devices[name].viewport);
     await page.locator('#rotatePhone').waitFor();
+    assert.equal(await page.locator('#view').isVisible(), false);
+    if (name === 'Pixel 7') await page.screenshot({ path: 'verification/phone-portrait.png', scale: 'css' });
     await page.setViewportSize(profile.viewport);
     await page.locator('#rotatePhone').waitFor({ state: 'hidden' });
     await page.locator('#qualitySelect').selectOption('Phone');
@@ -268,17 +501,101 @@ for (const [name, slug] of [['iPhone 13', 'iphone-13'], ['Pixel 7', 'pixel-7']])
     if (await page.evaluate(() => CSS.supports('overscroll-behavior', 'none'))) {
       assert.equal(await page.locator('html').evaluate((el) => getComputedStyle(el).getPropertyValue('overscroll-behavior')), 'none');
     }
-    await page.locator('#fullscreen').waitFor();
-    await page.locator('#weatherBtn').tap();
-    assert.match(await page.locator('#weatherBtn').textContent(), /Rain/);
-    await page.locator('#hudSettings').tap();
-    await page.locator('#setting-leftHanded').check();
-    await page.locator('#closeSettings').tap();
-    assert.equal(await page.locator('html').evaluate(el => el.classList.contains('touch-left-handed')), true);
+    const menu = page.locator('#phoneMenu');
+    const panel = page.locator('#phoneMenuPanel');
     const steer = page.locator('#touchLeft');
     const gas = page.locator('[data-key="KeyW"]');
-    assert.ok((await gas.boundingBox()).height >= 56);
+    assert.equal(await page.locator('.brand').isVisible(), false);
+    assert.equal(await page.locator('#phoneStatus').isVisible(), false);
+    assert.equal(await page.locator('#fullscreen').isVisible(), false);
+    assert.equal(await page.locator('#phoneStuntPanel').isVisible(), false);
+    assert.ok((await steer.boundingBox()).height >= 64);
+    assert.ok((await gas.boundingBox()).height >= 80);
+    const assertDriveButtonsClear = () => page.locator('.touch-drive button:visible').evaluateAll(buttons => {
+      const bounds = buttons.map(button => button.getBoundingClientRect());
+      return bounds.length === 6 && bounds.every((box, index) =>
+        box.width >= 52 && box.height >= 52 && bounds.slice(index + 1).every(other =>
+          box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top));
+    });
+    assert.equal(await assertDriveButtonsClear(), true);
+    const assertBadgeClear = () => page.locator('#hud button:visible').evaluateAll(buttons => {
+      const style = getComputedStyle(document.body);
+      const right = innerWidth - parseFloat(style.getPropertyValue('--phone-badge-width'));
+      const bottom = innerHeight - parseFloat(style.getPropertyValue('--phone-badge-height'));
+      return buttons.every(button => {
+        const box = button.getBoundingClientRect();
+        return box.right <= right || box.bottom <= bottom;
+      });
+    });
+    assert.equal(await assertBadgeClear(), true);
+    await assertPhoneHudClear(page, '#hud .speed');
+    await page.screenshot({ path: 'verification/' + slug + '-landscape.png', scale: 'css' });
+    await menu.tap();
+    assert.equal(await panel.evaluate(el => el.scrollHeight > el.clientHeight), true);
+    assert.equal(await panel.evaluate((el) => el.contains(document.querySelector('#fullscreen'))), true);
+    if (name === 'Pixel 7') {
+      await page.screenshot({ path: 'verification/phone-menu.png', scale: 'css' });
+      const cdp = await context.newCDPSession(page);
+      const box = await panel.boundingBox();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height - 12;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      for (const distance of [20, 40, 60]) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - distance }] });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForFunction(() => document.querySelector('#phoneMenuPanel').scrollTop > 0);
+      await cdp.detach();
+    }
+    await page.touchscreen.tap(320, 25);
+    await panel.waitFor({ state: 'hidden' });
+    await page.locator('#phoneStunts').tap();
+    await page.locator('#phoneStuntPanel button').first().waitFor();
+    await page.locator('#phoneStunts').tap();
+    await page.locator('#phoneStuntPanel').waitFor({ state: 'hidden' });
+    await page.locator('[data-key="Space"]').tap();
+    await page.waitForFunction(() => document.querySelector('#hud').classList.contains('phone-airborne'));
+    assert.equal(await page.locator('#phoneStuntPanel').isVisible(), true);
+    await page.locator('#phoneStuntPanel').waitFor({ state: 'hidden' });
+    await page.locator('#phoneMapToggle').tap();
+    await page.locator('.mapbox').waitFor({ state: 'hidden' });
+    await menu.tap();
+    await page.locator('#weatherBtn').tap();
+    assert.match(await page.locator('#weatherBtn').textContent(), /Rain/);
+    await menu.tap();
+    await page.locator('#hudSettings').tap();
+    await page.locator('#setting-phoneMinimap').tap();
+    await page.locator('#setting-leftHanded').tap();
+    for (const [id, value] of [['touchSize', '76'], ['phoneOpacity', '0.55']]) {
+      await page.locator('#setting-' + id).evaluate((input, value) => {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, value);
+    }
+    await page.locator('#setting-uiLayout').selectOption('desktop');
+    await page.locator('body.layout-desktop').waitFor();
+    await page.locator('#setting-uiLayout').selectOption('auto');
+    await page.locator('body.layout-phone').waitFor();
+    await page.locator('#closeSettings').tap();
+    assert.equal(await page.locator('html').evaluate(el => el.classList.contains('touch-left-handed')), true);
+    assert.equal((await gas.boundingBox()).height, 100);
     assert.ok((await steer.boundingBox()).x > (await gas.boundingBox()).x);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('palwal-settings-v1')));
+    assert.equal(saved.leftHanded, true);
+    assert.equal(saved.phoneMinimap, true);
+    assert.equal(saved.touchSize, 76);
+    assert.equal(saved.phoneOpacity, 0.55);
+    assert.equal(await assertBadgeClear(), true);
+    assert.equal(await assertDriveButtonsClear(), true);
+    await assertPhoneHudClear(page, '#hud .speed');
+    await page.setViewportSize({ width: 900, height: 540 });
+    await page.locator('body.layout-desktop').waitFor();
+    await page.setViewportSize(profile.viewport);
+    await page.locator('body.layout-phone').waitFor();
+    await page.mouse.move(100, 120);
+    await page.locator('body.layout-desktop').waitFor();
+    await page.touchscreen.tap(320, 25);
+    await page.locator('body.layout-phone').waitFor();
     if (name === 'Pixel 7') {
       const cdp = await context.newCDPSession(page);
       const drive = await gas.boundingBox();
@@ -291,15 +608,21 @@ for (const [name, slug] of [['iPhone 13', 'iphone-13'], ['Pixel 7', 'pixel-7']])
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await cdp.detach();
     } else {
+      await menu.tap();
+      await page.locator('#hudSettings').tap();
+      await page.locator('#setting-uiLayout').selectOption('phone');
+      await page.locator('#closeSettings').tap();
       await gas.hover();
       await page.mouse.down();
       await waitForSpeed(page, '#speed', 8);
       await page.mouse.up();
     }
-    await page.screenshot({ path: 'verification/' + slug + '-landscape.png' });
+    await page.screenshot({ path: 'verification/' + slug + '-left-handed.png', scale: 'css' });
     if (name === 'Pixel 7' && await page.evaluate(() => document.fullscreenEnabled)) {
+      await menu.tap();
       await page.locator('#fullscreen').tap();
       await page.waitForFunction(() => document.fullscreenElement === document.documentElement);
+      await menu.tap();
       await page.locator('#fullscreen').tap();
       await page.waitForFunction(() => !document.fullscreenElement);
     }
@@ -369,9 +692,15 @@ test('two phones ride independently in an online room', { timeout: 90_000 }, asy
   await rider.keyboard.press('F6');
   await rider.locator('#networkDebugInfo').getByText(/STUN only/).waitFor();
   await rider.waitForFunction(() => /ICE (connected|completed)/.test(document.querySelector('#networkDebugInfo').textContent));
+  await rider.waitForFunction(() => /Selected path host.*host/.test(document.querySelector('#networkDebugInfo').textContent));
   await rider.waitForFunction(() => /RTT \d+ ms/.test(document.querySelector('#networkDebugInfo').textContent));
   await rider.locator('#closeNetworkDebug').tap();
   await rider.screenshot({ path: 'verification/online-phone-room.png' });
+
+  await signal.peers.get('palwal-roam-' + code).close();
+  await host.waitForFunction(() => !window.__onlineTest.state.ready);
+  assert.equal(await rider.evaluate(() => window.__onlineTest.state.connected), true);
+  await host.waitForFunction(() => window.__onlineTest.state.ready);
 
   await rider.evaluate(() => window.testPeerConnections.at(-1).testDataChannel.close());
   await rider.waitForFunction(() => !window.__onlineTest.state.connected);
@@ -408,4 +737,37 @@ test('online room shares the public HTTPS origin and code', { timeout: 60_000 },
   await page.locator('#copyOnlineUrl').waitFor();
   await page.locator('#shareOnlineUrl').tap();
   assert.deepEqual(await page.evaluate(() => window.testShareData), { text: 'Join my game: ' + link });
+});
+
+test('invalid invites can create a clean room and relay-only mode uses refreshed TURN settings', { timeout: 60_000 }, async (t) => {
+  const signal = { peers: new Map(), nextId: 0 };
+  const publicOrigin = 'https://ride.example';
+  const profile = { serviceWorkers: 'block' };
+  let hostRequests = 0;
+  const credentials = (username, expiresIn) => ({
+    iceServers: [{ urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:443?transport=tcp'], username, credential: 'short-lived-test-credential' }],
+    expiresIn,
+  });
+  const { page: host } = await openGame(t, { signal, publicOrigin, profile, webgl: false, path: '/?room=IO123&relay=1',
+    iceResponse: () => ++hostRequests === 1 ? credentials('host-first', 65) : credentials('host-renewed', 7200),
+  });
+  await host.locator('#onlineJoinBtn').click();
+  await host.locator('#onlinePanelStatus').getByText(/Invalid room code/).waitFor();
+  assert.equal(hostRequests, 0);
+  await host.locator('#createOnlineBtn').click();
+  await host.locator('#onlinePanelStatus').getByText(/ready/).waitFor();
+  const invite = await host.locator('#onlineUrl').textContent();
+  assert.match(invite, /^https:\/\/ride\.example\/\?room=[A-HJ-NP-Z2-9]{6}&relay=1$/);
+  const { page: guest } = await openGame(t, { signal, publicOrigin, profile, webgl: false, path: new URL(invite).search,
+    iceResponse: () => credentials('guest-test', 7200),
+  });
+  await guest.locator('#onlineJoinInput').press('Enter');
+  await guest.waitForFunction(() => window.__onlineTest.state.connected);
+  const guestConfig = await guest.evaluate(() => window.testPeerConfigs.at(-1));
+  assert.equal(guestConfig.iceTransportPolicy, 'relay');
+  assert.ok(guestConfig.iceServers.some(server => server.username === 'guest-test' && server.urls.includes('turns:turn.cloudflare.com:443?transport=tcp')));
+  await host.waitForFunction(() => window.testPeerConfigs.some(config =>
+    config.iceTransportPolicy === 'relay' && config.iceServers.some(server => server.username === 'host-renewed')));
+  await host.keyboard.press('F6');
+  await host.locator('#networkDebugInfo').getByText(/TURN credentials loaded \(relay-only test\)/).waitFor();
 });

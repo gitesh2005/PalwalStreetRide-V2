@@ -10,11 +10,16 @@ function onlineError(detail){
  if(errors.length>ONLINE_ROAM.errorLimit)errors.shift();
 }
 
-async function onlinePeerOptions(){
+function onlineRelayOnly(){
+ return FEATURES.onlineNetworkDebug&&new URLSearchParams(location.search).get('relay')==='1';
+}
+
+async function onlinePeerOptions(relayOnly){
  let iceServers=ONLINE_ROAM.stunServers;
- let source='STUN only';
+ let source='STUN only',turnExpiresAt=0;
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),ONLINE_ROAM.iceFetchMs);
  try{
-  const response=await fetch(ONLINE_ROAM.iceEndpoint,{cache:'no-store',signal:AbortSignal.timeout(ONLINE_ROAM.iceFetchMs)});
+  const response=await fetch(ONLINE_ROAM.iceEndpoint,{cache:'no-store',signal:controller.signal});
   if(!response.ok)throw new Error('HTTP '+response.status);
   if(!response.headers.get('content-type')?.includes('application/json'))throw new Error('ICE function unavailable');
   const body=await response.json();
@@ -22,18 +27,21 @@ async function onlinePeerOptions(){
    server&&typeof server.username==='string'&&server.username&&typeof server.credential==='string'&&server.credential&&
    (typeof server.urls==='string'?/^turns?:/.test(server.urls):Array.isArray(server.urls)&&server.urls.length&&server.urls.every(url=>typeof url==='string'&&/^turns?:/.test(url)))
   ):[];
-  if(!turn.length)throw new Error('No TURN credentials returned');
+  if(!turn.length||!Number.isFinite(body.expiresIn)||body.expiresIn<=0)throw new Error('No usable TURN credentials returned');
   iceServers=iceServers.concat(turn);
-  source='STUN + TURN credentials loaded';
+  turnExpiresAt=Date.now()+body.expiresIn*1000;
+  source=relayOnly?'TURN credentials loaded (relay-only test)':'STUN + TURN credentials loaded';
  }catch(error){
-  source+=' ('+error.message+')';
+  source+=' ('+(controller.signal.aborted?'ICE function timed out':error.message)+')';
+ }finally{
+  clearTimeout(timeout);
  }
- return {options:{...PHONE_CONTROLLER.peerOptions,config:{iceServers}},source};
+ return {options:{...PHONE_CONTROLLER.peerOptions,config:{iceServers,iceTransportPolicy:relayOnly?'relay':'all'}},source,turnExpiresAt};
 }
 
 function trackOnlineLink(conn){
  const pc=conn.peerConnection;
- const link={conn,pc,local:new Set(),remote:new Set(),ice:pc?.iceConnectionState||'new',relay:null,
+ const link={conn,pc,local:new Set(),remote:new Set(),ice:pc?.iceConnectionState||'new',relay:null,path:'pending',
   lastAt:performance.now(),rx:0,tx:0,rate:'pending',sampleAt:performance.now(),rtt:null,version:'pending',accepted:false,pingAt:0};
  onlineNetwork.links.set(conn,link);
  pc?.addEventListener('icecandidate',event=>{
@@ -44,13 +52,18 @@ function trackOnlineLink(conn){
   link.ice=pc.iceConnectionState;
   if(link.ice==='failed')onlineError('ICE failed for '+conn.peer);
  });
+ pc?.addEventListener('icecandidateerror',event=>{
+  if(event.errorCode)onlineError('ICE candidate gathering reported error '+event.errorCode);
+ });
  return link;
 }
 
 function linkSummary(link){
  return [
   'Peer '+link.conn.peer+' · game '+link.version,
+  'Connection '+(link.pc?.connectionState||'unknown')+' · channel '+(link.conn.dataChannel?.readyState||'pending')+' · gathering '+(link.pc?.iceGatheringState||'unknown'),
   'ICE '+link.ice+' · TURN relay '+(link.relay===null?'pending':link.relay?'yes':'no'),
+  'Selected path '+link.path,
   'Local candidates '+([...link.local].join(', ')||'pending')+' · remote '+([...link.remote].join(', ')||'pending'),
   'RTT '+(link.rtt===null?'pending':link.rtt+' ms')+' · packets/s '+link.rate,
  ].join('\n');
@@ -83,32 +96,37 @@ async function sampleOnlineLink(link,now){
    if(report.type==='remote-candidate')link.remote.add(report.candidateType);
   }
   const pair=selected||fallback;
-  const local=stats.get(pair?.localCandidateId)?.candidateType,remote=stats.get(pair?.remoteCandidateId)?.candidateType;
+  const localCandidate=stats.get(pair?.localCandidateId),remoteCandidate=stats.get(pair?.remoteCandidateId);
+  const local=localCandidate?.candidateType,remote=remoteCandidate?.candidateType;
   link.relay=local==='relay'||remote==='relay'?true:local&&remote?false:null;
+  const transport=localCandidate?.relayProtocol||localCandidate?.protocol;
+  link.path=local&&remote?local+' → '+remote+(transport?' ('+transport.toUpperCase()+')':''):'pending';
  }catch{} // Stats can disappear while a connection closes.
 }
 
-function onlineDebugText(code){
+function onlineDebugText(code,status){
  const links=[...onlineNetwork.links.values()].map(linkSummary);
  return [
   'Origin: '+location.origin,'Room: '+(code||'none'),'Local game: '+gameVersion,
+  'Room status: '+status,'Browser network: '+(navigator.onLine?'online':'offline'),
   'PeerJS Cloud: '+onlineNetwork.signal,'ICE servers: '+onlineNetwork.ice,
   ...(links.length?links:onlineNetwork.lastLinks.length?['Last connections:',...onlineNetwork.lastLinks]:['ICE: no peer connection']),
   'Last '+ONLINE_ROAM.errorLimit+' errors:',...onlineNetwork.errors,
  ].join('\n');
 }
 
-function setupOnlineDebug(getCode){
+function setupOnlineDebug(getCode,getStatus){
  const button=document.getElementById('networkSettings'),panel=document.getElementById('networkDebug');
  if(!FEATURES.onlineFreeRoam||!FEATURES.onlineNetworkDebug)return ()=>{};
  const output=document.getElementById('networkDebugInfo');
- const refresh=()=>{if(!panel.hidden)output.textContent=onlineDebugText(getCode());};
+ const report=()=>onlineDebugText(getCode(),getStatus());
+ const refresh=()=>{if(!panel.hidden)output.textContent=report();};
  const toggle=()=>{panel.hidden=!panel.hidden;refresh();};
  button.hidden=false;button.onclick=toggle;
  document.getElementById('closeNetworkDebug').onclick=toggle;
  document.getElementById('copyNetworkDebug').onclick=async event=>{
   const copy=event.currentTarget;
-  try{await navigator.clipboard.writeText(onlineDebugText(getCode()));copy.textContent='Copied';}
+  try{await navigator.clipboard.writeText(report());copy.textContent='Copied';}
   catch{const range=document.createRange();range.selectNodeContents(output);getSelection().removeAllRanges();getSelection().addRange(range);copy.textContent='Copy selected text';}
   setTimeout(()=>{copy.textContent='Copy debug info';},1500);
  };
@@ -119,4 +137,4 @@ function setupOnlineDebug(getCode){
  return refresh;
 }
 
-export {gameVersion,onlineError,onlineNetwork,onlinePeerOptions,sampleOnlineLink,setupOnlineDebug,trackOnlineLink,untrackOnlineLink};
+export {gameVersion,onlineError,onlineNetwork,onlinePeerOptions,onlineRelayOnly,sampleOnlineLink,setupOnlineDebug,trackOnlineLink,untrackOnlineLink};
