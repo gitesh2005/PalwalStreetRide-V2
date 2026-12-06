@@ -41,13 +41,15 @@ import {
 import {
  OPEN_WORLD, TAU, activeActivity, activityTargetRing, bike, byId, clamp, closeStationShop,
  coins, cycleFestival, cycleView, cycleWeather, enterPhoto, exitPhoto, fuelKeyDown, fuelPumps, fuelStates,
- junctionPatches, networkRoads, secretFound, sky, updateAmbientLabels, updateViewLabel,
+ junctionPatches, networkRoads, secretFound, sky, updateAmbientLabels, updateViewLabel, worldStations,
 } from './world.js';
 import { gameState } from './state.js';
 import { phonePointer } from './phone.js';
 import { isPhoneLayout, updatePhoneHudLayout, updatePhoneLayout } from './phone-ui.js';
 import { calibrateTilt, canTilt, canVibrate, syncTouchSettings } from './touch.js';
 import { notify, refreshNotifications } from './notifications.js';
+import { syncTeleportControl } from './teleport.js';
+import { syncGlitchControl } from './glitch-reporter.js';
 
 let
  mini, mapPaths, mapPatches, mapBuildings, waypointUI, settingsReturn, settingsFocus;
@@ -621,7 +623,7 @@ function updateMinimap(px,pz,pyaw,twoP){
  }
  if(FEATURES.economy){
   const ms=4.5/s;
-  for(const st of ECONOMY.stations){
+  for(const st of worldStations()){
    c.fillStyle=st.color;c.fillRect(st.x-ms/2,st.z-ms/2,ms,ms);
   }
   c.save();c.textAlign='center';c.textBaseline='middle';c.font=(17/s)+'px system-ui';
@@ -717,11 +719,20 @@ const settingFields=[
  ['quality','Quality',[['','Auto'],...(FEATURES.phoneQuality?['Phone']:[]),'Low','Medium','High']],['autoQuality','Adaptive quality','checkbox'],['shake','Camera shake','checkbox'],['mapHeading','Heading-up minimap','checkbox'],
  ['mapSource','Map source',[['procedural','Procedural (Default)'],['osm','OpenStreetMap (colony.json)']]],
  ['language','Language',[['en','English'],['hi','हिन्दी']]],
- ['neon','Neon underglow',BIKE_MODS.neonColours],['led','LED headlight',BIKE_MODS.ledColours]
+ ['neon','Neon underglow',BIKE_MODS.neonColours],['led','LED headlight',BIKE_MODS.ledColours],
+ ['developerTeleport','District teleport','checkbox'],
+ ['developerGlitchReport','Glitch reporter','checkbox']
 ];
 function renderSettings(){
  const panel=byId('settingsFields');panel.replaceChildren();
+ let devHeading=false;
  for(const [key,label,type,min,max] of settingFields){
+  if(key==='developerTeleport'&&(!FEATURES.districtTeleport||!FEATURES.districts))continue;
+  if(key==='developerGlitchReport'&&!FEATURES.glitchReporter)continue;
+  if((key==='developerTeleport'||key==='developerGlitchReport')&&!devHeading){
+   devHeading=true;
+   const heading=document.createElement('h2');heading.textContent=tr('Developer');panel.append(heading);
+  }
   if(!FEATURES.phoneUI&&(key==='uiLayout'||key==='phoneMinimap'||key==='phoneOpacity'))continue;
   if((key==='tiltSteering'&&!canTilt())||(key==='haptics'&&!canVibrate()))continue;
   if(key==='replayPrompts'&&(!FEATURES.instantReplay||!FEATURES.replayPrompts))continue;
@@ -742,6 +753,8 @@ function renderSettings(){
    storeSettings();
    if(key==='replayPrompts'&&!settings.replayPrompts)dismissReplayPrompt();
    if(key==='notifications')refreshNotifications();
+   if(key==='developerTeleport')syncTeleportControl();
+   if(key==='developerGlitchReport')syncGlitchControl();
    if(key==='language'){refreshLanguage();sendTiltSettings();renderSettings();byId('setting-language').focus();}
    if(key==='autoQuality'){applyQualityPreset(settings.quality);resize();}
    if(key==='quality'){byId('qualitySelect').value=input.value;applyQualityPreset(input.value);resize();}

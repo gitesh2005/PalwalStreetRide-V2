@@ -1,15 +1,28 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
+import { relative, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium, devices, webkit } from 'playwright';
 import { createServer, preview } from 'vite';
+import { listGlitchReports, resolveGlitchReport } from '../tools/glitch-report-store.js';
 
-let server, baselineServer, replayServer, browser, safari, baseUrl, baselineUrl;
+let server, baselineServer, replayServer, browser, safari, baseUrl, baselineUrl, osmFixture, testReportFolder;
 
 before(async () => {
   await mkdir('verification', { recursive: true });
-  server = await preview({ preview: { host: '127.0.0.1', port: 0, strictPort: true } });
+  testReportFolder = await mkdtemp(resolve('verification', 'glitch-report-test-'));
+  process.env.PALWAL_GLITCH_REPORT_DIR = testReportFolder;
+  server = await preview({ preview: { host: '127.0.0.1', port: 0, strictPort: true }, plugins: [{
+    name: 'osm-fixture',
+    configurePreviewServer(vite) {
+      vite.middlewares.use('/data/colony.json',(req,res,next)=>{
+        if (!osmFixture) return next();
+        res.setHeader('Content-Type','application/json');
+        res.end(JSON.stringify(osmFixture));
+      });
+    },
+  }] });
   if (!server.httpServer.listening) await once(server.httpServer, 'listening');
   baseUrl = 'http://127.0.0.1:' + server.httpServer.address().port;
   if (process.env.PALWAL_LAYOUT_BASELINE) {
@@ -135,7 +148,7 @@ async function openGame(t, { engine = browser, profile = {}, webgl = true, stora
   }
   const page = await context.newPage();
   if (clock) await page.clock.install();
-  await page.goto(path);
+  await page.goto(path, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await page.locator('#loadingScreen').waitFor({ state: 'hidden' });
   await page.locator(webgl ? 'canvas#view[data-engine^="three.js"]' : 'canvas#fallback').waitFor();
   return { context, page };
@@ -791,6 +804,500 @@ for (const [width, height, phone] of [[667, 375, true], [844, 390, true], [932, 
   });
 }
 
+const districtSoakMs=Number(process.env.PALWAL_DISTRICT_SOAK_MS)||0;
+test('local OSM import and procedural fallback still load', { timeout: 60_000 }, async t => {
+  const profile={serviceWorkers:'block'};
+  t.after(()=>{osmFixture=null;});
+  osmFixture={meta:{radiusM:100},roads:[{kind:'residential',points:[[0,-60],[0,60]]}],buildings:[{x:14,z:15,width:8,depth:7,height:6}]};
+  const { page: osm }=await openGame(t,{path:'/?map=osm',profile});
+  assert.match(await osm.locator('.location').innerText(),/OPENSTREETMAP COLONY/);
+  await startRide(osm);
+  osmFixture={roads:[]};
+  const { page: fallback }=await openGame(t,{path:'/?map=osm',profile});
+  assert.match(await fallback.locator('.location').innerText(),/PALWAL COLONY/);
+  await startRide(fallback);
+});
+
+test('railway shuttle crosses both ways and redundant road stubs are removed', { timeout: 60_000 }, async t => {
+  const { page } = await openGame(t, { origin: await gameSourceOrigin(), profile: { serviceWorkers: 'block' } });
+  await page.locator('#qualitySelect').selectOption('Medium');
+  await startRide(page);
+  const result = await page.evaluate(async () => {
+    const { DISTRICTS, RAILWAY } = await import('/src/config.js');
+    const { legal, legalWalk, resolveBikeObstacles } = await import('/src/collision.js');
+    const railway = await import('/src/railway.js');
+    const { actors, follow, networkRoads, updateExtras } = await import('/src/world.js');
+    const { cameraState, p1 } = await import('/src/simulation.js');
+    const { gameState } = await import('/src/state.js');
+    const { dwellSeconds, travelSeconds } = RAILWAY.shuttle;
+    const leg = dwellSeconds + travelSeconds;
+    const train = actors.filter(actor => actor.kind === 'railway-loco' || actor.kind === 'railway-boxcar');
+    const arms = actors.filter(actor => actor.kind === 'railway-gate');
+    const sample = time => {
+      gameState.laneTime = time;
+      updateExtras(0);
+      return train.map(car => car.x);
+    };
+    const east = sample(0);
+    const crossingX = RAILWAY.crossingX;
+    const gatesRaised = () => arms.length === 4 && arms.every(arm => Math.abs(arm.roll) > 1);
+    const gatesLowered = () => arms.length === 4 && arms.every(arm => Math.abs(arm.roll) < .001);
+    const roadOpen = () => !railway.railwayCrossingClosed && gatesRaised() && arms.every(arm => legal(crossingX, arm.z, 0));
+    const openAtYard = roadOpen();
+    const eastDwell = sample(dwellSeconds / 2);
+    const west = sample(leg);
+    const westDwell = sample(leg + dwellSeconds / 2);
+    const repeats = sample(leg * 2);
+    let crossingTime = 0;
+    for (let t = dwellSeconds; t < leg; t += .05) {
+      if (Math.abs(sample(t)[0] - RAILWAY.crossingX) < 1) {
+        crossingTime = t;
+        break;
+      }
+    }
+    const returning = sample(2 * leg + dwellSeconds - crossingTime);
+    const eastFacing = Math.sin(train[0].yaw) > .95;
+    const eastboundClosed = railway.railwayCrossingClosed && gatesLowered();
+    const closesEarly = sample(crossingTime - 1.2)[0] - RAILWAY.shuttle.cars[0].length / 2 > crossingX + RAILWAY.crossingHalfWidth && railway.railwayCrossingClosed;
+    sample(crossingTime + 1);
+    const holdsForFreight = Math.abs(train[1].x - crossingX) < RAILWAY.crossingHalfWidth && railway.railwayCrossingClosed;
+    sample(crossingTime + 5);
+    const reopensAfterTrain = roadOpen();
+    sample(crossingTime);
+    const westFacing = Math.sin(train[0].yaw) < -.95;
+    const westboundClosed = railway.railwayCrossingClosed && gatesLowered();
+    const blocksEntry = arms.every(arm => {
+      const side = Math.sign(arm.z - RAILWAY.crossingZ);
+      const heading = side < 0 ? Math.PI : 0;
+      const bike = { ...p1, x: crossingX, z: arm.z, velocity: 1, heading, stunt: { ...p1.stunt } };
+      const fromZ = arm.z + side;
+      return resolveBikeObstacles(bike, heading, heading, 0, .016, crossingX, fromZ).hitCount > 0
+        && !legalWalk(crossingX, arm.z, fromZ) && legalWalk(crossingX, arm.z, arm.z - side);
+    });
+    p1.x = RAILWAY.crossingX;
+    p1.z = RAILWAY.crossingZ - 16;
+    p1.heading = Math.PI;
+    follow(1);
+    gameState.mode = 'photo';
+    Object.assign(cameraState, { x: p1.x + 9, y: 6, z: p1.z - 6, tx: p1.x, ty: 1.3, tz: RAILWAY.crossingZ, roll: 0 });
+    gameState.renderWorld();
+    return {
+      waitsAndRepeats: train.length === 2 && east.every((x, i) => x === eastDwell[i] && x === repeats[i] && west[i] === westDwell[i]),
+      crosses: crossingTime > 0 && east.every((x, i) => x > RAILWAY.crossingX && west[i] < RAILWAY.crossingX),
+      returnsAcross: Math.abs(returning[0] - RAILWAY.crossingX) < 1,
+      facesTravel: westFacing && eastFacing,
+      gateCycle: openAtYard && closesEarly && westboundClosed && eastboundClosed && holdsForFreight && reopensAfterTrain,
+      blocksEntry,
+      wheelsOnRail: train.every(car => car.parts.filter(part => part.shape === 'wheel').length === 8 &&
+        car.parts.filter(part => part.shape === 'wheel').every(part => Math.abs(part.y - part.h / 2 - RAILWAY.railTop) < .001)),
+      stubsRemoved: DISTRICTS.redundantRoads.every(id => !networkRoads.has(id)),
+      mainConnected: ['district-main', 'district-access-main', 'district-link-main-new', 'district-link-bazaar-main'].every(id => networkRoads.has(id)),
+    };
+  });
+  assert.ok(Object.values(result).every(Boolean), JSON.stringify(result));
+  await page.screenshot({ path: 'verification/railway-shuttle.png' });
+});
+
+for (const [width, height, phone] of [[844, 390, true], [1280, 720, false]]) {
+  test(`district tour at ${width}x${height}`, { timeout: 240_000+(phone&&districtSoakMs?districtSoakMs+120_000:0) }, async (t) => {
+    const origin = await gameSourceOrigin();
+    const profile = { viewport: { width, height }, isMobile: phone, hasTouch: phone, deviceScaleFactor: 1, serviceWorkers: 'block' };
+    const { page, context } = await openGame(t, { origin, profile });
+    await page.locator('#qualitySelect').selectOption(phone ? 'Phone' : 'Medium');
+    await startRide(page, phone);
+    if (!await page.locator('#openDistrictTeleport').evaluate(button => !button.hidden)) {
+      if (phone) await page.locator('#phoneMenu').tap();
+      await page.locator('#hudSettings')[phone ? 'tap' : 'click']();
+      if(phone)await page.locator('#setting-developerTeleport').tap();
+      else await page.locator('#setting-developerTeleport').check();
+      assert.equal(await page.locator('#setting-developerTeleport').isChecked(),true);
+      await page.locator('#closeSettings')[phone ? 'tap' : 'click']();
+      await page.locator('#settingsScreen').waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => !document.querySelector('#hud').inert);
+    }
+    const cdp = await context.newCDPSession(page);
+    if (phone) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+    const areas = await page.evaluate(async () => (await import('/src/config.js')).DISTRICTS.areas.map(({ id }) => id));
+    const report = [];
+    const tap = phone ? 'tap' : 'click';
+    async function jump(id) {
+      if (phone) await page.locator('#phoneMenu').tap().catch(async error => {
+        const state = await page.evaluate(() => ['hud','overlay','settingsScreen','districtTeleport','phoneMenuPanel']
+          .map(id => ({ id, hidden: document.getElementById(id).hidden, inert: document.getElementById(id).inert })));
+        throw new Error(JSON.stringify({ id, state }), { cause: error });
+      });
+      await page.locator('#openDistrictTeleport')[tap]();
+      await page.locator(`[data-district="${id}"]`)[tap]();
+      await page.locator('#districtTeleport').waitFor({ state: 'hidden' });
+      await page.evaluate(async () => {
+        const { renderStats } = await import('/src/perf.js');
+        await new Promise(resolve => {
+          const deadline = performance.now() + 10000;
+          function ready() {
+            if (renderStats.pendingChunks === 0 && renderStats.chunks > 0) resolve();
+            else if (performance.now() > deadline) resolve();
+            else requestAnimationFrame(ready);
+          }
+          requestAnimationFrame(ready);
+        });
+      });
+    }
+    async function sample(id) {
+      return page.evaluate(async district => {
+        const { renderStats } = await import('/src/perf.js');
+        const { p1 } = await import('/src/simulation.js');
+        const { roadHeight } = await import('/src/world.js');
+        const { legal } = await import('/src/collision.js');
+        const start = performance.now();
+        let frames = 0;
+        await new Promise(resolve => {
+          function frame(now) {
+            frames++;
+            if (now - start >= 400) resolve(); else requestAnimationFrame(frame);
+          }
+          requestAnimationFrame(frame);
+        });
+        return { district, ...renderStats, fps: Math.round(frames * 1000 / (performance.now() - start)), ground: roadHeight(p1.x, p1.z),
+          x: p1.x, z: p1.z, clear: legal(p1.x, p1.z, p1.heading), crashed: Boolean(p1.stunt.crash) };
+      }, id);
+    }
+    for (const area of areas) {
+      await jump(area);
+      const metrics = await sample(area);
+      report.push(metrics);
+      assert.ok(metrics.clear && !metrics.crashed, JSON.stringify(metrics));
+      assert.ok(metrics.chunks > 0 && metrics.calls > 0 && metrics.triangles > 0, JSON.stringify(metrics));
+      assert.ok(!phone || metrics.triangles <= 300_000, JSON.stringify(metrics));
+      await page.screenshot({ path: `verification/district-${area}-${width}x${height}.png`, scale: 'css' });
+    }
+    if (!phone) {
+      await jump('flyover');
+      const start = report.find(item => item.district === 'flyover');
+      await page.keyboard.down('w');
+      try {
+        await page.evaluate(async previous => {
+          const { p1 } = await import('/src/simulation.js');
+          const deadline=performance.now()+12000;
+          await new Promise((resolve,reject)=>{
+            function check(){
+              if(p1.z>previous+48)resolve();
+              else if(performance.now()>deadline)reject(new Error('Flyover ride stalled at '+p1.z));
+              else requestAnimationFrame(check);
+            }
+            check();
+          });
+        }, start.z);
+      } finally { await page.keyboard.up('w'); }
+      const end = await sample('flyover-drive');
+      assert.ok(end.ground >= 4 && end.clear && !end.crashed, JSON.stringify(end));
+    }
+    const checks = await page.evaluate(async () => {
+      const { cellAt, districtCell } = await import('/src/world.js');
+      const { DISTRICTS } = await import('/src/config.js');
+      const { obstacleAt } = await import('/src/collision.js');
+      let boundary;
+      for (const area of DISTRICTS.areas) {
+        if (area.legacy) continue;
+        const [x,z] = area.at;
+        for (let dz=-100;dz<=100;dz+=50) {
+          const cell = districtCell(cellAt(x,z+dz));
+          boundary = cell.solids.find(box => cellAt(box.x,box.z-box.d/2) !== cellAt(box.x,box.z+box.d/2));
+          if (boundary) break;
+        }
+        if (boundary) break;
+      }
+      if (!boundary) return null;
+      const { x,z,d } = boundary;
+      return [obstacleAt(x,z-d*.44,null,0),obstacleAt(x,z+d*.44,null,0)];
+    });
+    assert.deepEqual(checks, [true, true]);
+    await writeFile(`verification/district-metrics-${width}x${height}.json`, JSON.stringify(report, null, 2));
+    t.diagnostic(`FPS ${Math.min(...report.map(item => item.fps))}–${Math.max(...report.map(item => item.fps))}, peak ${Math.max(...report.map(item => item.calls))} calls and ${Math.max(...report.map(item => item.triangles))} triangles`);
+    const soakMs = phone ? districtSoakMs : 0;
+    if (soakMs > 0) {
+      t.diagnostic(`Soaking district touring for ${soakMs / 1000} seconds`);
+      const since = Date.now(), heaps = [];
+      await cdp.send('Performance.enable');
+      await cdp.send('HeapProfiler.collectGarbage');
+      const { metrics: initial } = await cdp.send('Performance.getMetrics');
+      let driveTime=0;
+      while(driveTime<soakMs){
+        for (const area of areas) {
+          if(driveTime>=soakMs)break;
+          await jump(area);
+          const leg=Math.min(soakMs-driveTime,Math.ceil(soakMs/areas.length));
+          await page.keyboard.down('w');
+          try{await page.waitForTimeout(leg);}finally{await page.keyboard.up('w');}
+          driveTime+=leg;
+          await cdp.send('HeapProfiler.collectGarbage');
+          const { metrics } = await cdp.send('Performance.getMetrics');
+          heaps.push(metrics.find(item => item.name === 'JSHeapUsedSize')?.value);
+        }
+      }
+      await writeFile('verification/district-soak.json', JSON.stringify({ elapsed: Date.now() - since, driveTime, initial, heaps }, null, 2));
+      assert.ok(heaps.at(-1) < heaps[0] * 1.20 + 6_000_000, JSON.stringify(heaps));
+    }
+  });
+}
+
+test('Old Colony entrance and both West Flyover approaches are rideable', { timeout: 60_000 }, async t => {
+  const { page } = await openGame(t, { origin: await gameSourceOrigin(), profile: { serviceWorkers: 'block' } });
+  await page.locator('#qualitySelect').selectOption('Medium');
+  await startRide(page);
+  const routes = await page.evaluate(async () => {
+    const { COLONY } = await import('/src/config.js');
+    const { networkRoads, surfaceAt } = await import('/src/world.js');
+    const { legal } = await import('/src/collision.js');
+    const north = networkRoads.get('district-access-flyover');
+    const flyover = networkRoads.get('district-flyover');
+    const south = networkRoads.get('district-link-rail-flyover');
+    const oldAccess = networkRoads.get('district-access-main');
+    const [oldX, oldJoinZ] = oldAccess.end;
+    const [flyoverX, flyoverStartZ] = flyover.start;
+    const [, flyoverEndZ] = flyover.end;
+    return {
+      connects: flyover.start.every((n, i) => n === north.start[i]) && flyover.end.every((n, i) => n === south.end[i]),
+      clear: [oldAccess.nodes.at(-2), ...flyover.nodes, ...south.nodes.slice(-4)].every(
+        ({ x, z }) => surfaceAt(x, z).id === 'road' && legal(x, z, Math.PI)),
+      houseRemoved: !COLONY.buildings.some(building => building.blocksMainAccess),
+      rides: [
+        { x: oldX, startZ: oldJoinZ - 18, targetZ: oldJoinZ + 8, screenshot: 'old-colony-through-road' },
+        { x: flyoverX, startZ: flyoverStartZ + 18, targetZ: flyoverEndZ + 12, screenshot: 'west-flyover-south-approach' },
+      ],
+    };
+  });
+  assert.ok(routes.connects && routes.clear && routes.houseRemoved, JSON.stringify(routes));
+  const rider = await page.evaluateHandle(async () => (await import('/src/simulation.js')).p1);
+  for (const { x, startZ, targetZ, screenshot } of routes.rides) {
+    await page.evaluate(async ({ rider, x, startZ }) => {
+      const { freshStuntAt } = await import('/src/simulation.js');
+      const { follow } = await import('/src/world.js');
+      const { gameState } = await import('/src/state.js');
+      Object.assign(rider, { x, z: startZ, heading: Math.PI, velocity: 0, steer: 0, lean: 0,
+        stunt: freshStuntAt(x, startZ, Math.PI) });
+      follow(1);
+      gameState.renderWorld();
+    }, { rider, x, startZ });
+    await page.keyboard.down('w');
+    try {
+      await page.waitForFunction(({ rider, targetZ }) => rider.z >= targetZ, { rider, targetZ });
+    } finally {
+      await page.keyboard.up('w');
+    }
+    assert.equal(await rider.evaluate(state => Boolean(state.stunt.crash)), false);
+    await page.screenshot({ path: `verification/${screenshot}.png` });
+  }
+});
+
+test('workshop and farm stubs are cleared and the railway road reaches Old Colony', { timeout: 75_000 }, async t => {
+  const { page } = await openGame(t, { origin: await gameSourceOrigin(), profile: { serviceWorkers: 'block' } });
+  await page.locator('#qualitySelect').selectOption('Low');
+  await startRide(page);
+  const layout = await page.evaluate(async () => {
+    const { legal } = await import('/src/collision.js');
+    const { pointRoadDistance } = await import('/src/glitch-validator.js');
+    const { railwayOverlapsRoad } = await import('/src/railway.js');
+    const { networkRoads, roadPlacement, surfaceAt } = await import('/src/world.js');
+    const roads = [...networkRoads.values()];
+    const workshop = networkRoads.get('district-workshop');
+    const schoolLink = networkRoads.get('district-link-school-workshop');
+    const rail = networkRoads.get('district-rail');
+    const colonyLink = networkRoads.get('district-access-rail');
+    const westRoad = networkRoads.get('west-south-link');
+    const workshopEntry = roadPlacement(schoolLink.id, schoolLink.length - 7, 0);
+    return {
+      stubsGone: [[686.365, 487.2], [505.56, 870.647]].every(([x, z]) => pointRoadDistance(x, z, roads).clearance > 0),
+      workshopConnected: schoolLink.end.every((coordinate, i) => coordinate === workshop.start[i]),
+      railConnected: rail.start.every((coordinate, i) => coordinate === colonyLink.start[i]) &&
+        pointRoadDistance(...colonyLink.end, [westRoad]).clearance <= 0,
+      straightAndClear: !railwayOverlapsRoad(colonyLink) && colonyLink.nodes.every(({ x, z }) =>
+        x === rail.start[0] && surfaceAt(x, z).id === 'road' && legal(x, z, 0)) &&
+        [-4, 4].every(offset => legal(colonyLink.end[0] + offset, colonyLink.end[1] + 4.2, 0)),
+      workshopEntry: { x: workshopEntry.x, z: workshopEntry.z, heading: Math.PI - workshopEntry.angle },
+      workshopTarget: workshop.start[1] + 5,
+      colonyEntry: { x: colonyLink.start[0], z: 868.222, heading: 0 },
+      colonyTarget: colonyLink.end[1] + 2,
+    };
+  });
+  assert.ok(layout.stubsGone && layout.workshopConnected && layout.railConnected && layout.straightAndClear, JSON.stringify(layout));
+  const rider = await page.evaluateHandle(async () => (await import('/src/simulation.js')).p1);
+  for (const [name, entry, target, direction] of [
+    ['workshop', layout.workshopEntry, layout.workshopTarget, 1],
+    ['railway-colony-link', layout.colonyEntry, layout.colonyTarget, -1],
+  ]) {
+    await page.evaluate(async ({ rider, x, z, heading }) => {
+      const { freshStuntAt } = await import('/src/simulation.js');
+      const { follow } = await import('/src/world.js');
+      Object.assign(rider, { x, z, heading, velocity: 0, steer: 0, lean: 0, stunt: freshStuntAt(x, z, heading) });
+      follow(1);
+    }, { rider, ...entry });
+    await page.keyboard.down('w');
+    try {
+      await page.waitForFunction(({ rider, target, direction }) => (rider.z - target) * direction >= 0,
+        { rider, target, direction }, { timeout: 40000 });
+    } finally {
+      await page.keyboard.up('w');
+    }
+    assert.equal(await rider.evaluate(state => Boolean(state.stunt.crash)), false);
+    await page.screenshot({ path: `verification/${name}-glitch-fix.png` });
+  }
+});
+
+test('reported district roads are trimmed or connected and the canal junction is wider', { timeout: 60_000 }, async t => {
+  const { page } = await openGame(t, { origin: await gameSourceOrigin(), profile: { serviceWorkers: 'block' } });
+  await page.locator('#qualitySelect').selectOption('Medium');
+  await startRide(page);
+  const result = await page.evaluate(async () => {
+    const { legal } = await import('/src/collision.js');
+    const { pointRoadDistance } = await import('/src/glitch-validator.js');
+    const { networkRoads, roadPlacement, surfaceAt } = await import('/src/world.js');
+    const school = networkRoads.get('district-school');
+    const north = networkRoads.get('district-link-temple-school');
+    const south = networkRoads.get('district-link-school-workshop');
+    const canalLinks = ['district-link-fields-canal', 'district-link-canal-rail'].map(id => networkRoads.get(id));
+    const reports = [[735.154, 283.486], [686.742, 286.042], [709.356, 564.041], [530.609, 912.298], [483.46, 910.622]];
+    const roads = [...networkRoads.values()];
+    const clearPavement = ({ x, z }) => surfaceAt(x, z).id === 'road' && legal(x, z, Math.PI);
+    const [x, northZ] = school.start;
+    const [, southZ] = school.end;
+    return {
+      removed: reports.every(([rx, rz]) => pointRoadDistance(rx, rz, roads).clearance > 0),
+      schoolJoins: school.start.every((n, i) => n === north.end[i]) && school.end.every((n, i) => n === south.start[i]),
+      schoolPaved: [north.nodes.at(-2), school.nodes[0], school.nodes.at(-1), south.nodes[1]].every(clearPavement),
+      canalWidened: canalLinks.every(road => road.width === 12 && [-5, 5].every(offset => {
+        const nearCanal = road.id === 'district-link-fields-canal' ? road.length - 16 : 16;
+        return clearPavement(roadPlacement(road.id, nearCanal, offset));
+      })),
+      x, northZ, southZ,
+    };
+  });
+  assert.ok(result.removed && result.schoolJoins && result.schoolPaved && result.canalWidened, JSON.stringify(result));
+  const rider = await page.evaluateHandle(async () => (await import('/src/simulation.js')).p1);
+  for (const [end, z] of [['north', result.northZ], ['south', result.southZ]]) {
+    await page.evaluate(async ({ rider, x, z }) => {
+      const { freshStuntAt } = await import('/src/simulation.js');
+      const { follow } = await import('/src/world.js');
+      Object.assign(rider, { x, z, heading: Math.PI, velocity: 0, steer: 0, lean: 0, stunt: freshStuntAt(x, z, Math.PI) });
+      follow(1);
+    }, { rider, x: result.x, z: z - 9 });
+    await page.keyboard.down('w');
+    try {
+      await page.waitForFunction(({ rider, z }) => rider.z > z + 6, { rider, z });
+    } finally {
+      await page.keyboard.up('w');
+    }
+    assert.equal(await rider.evaluate(state => Boolean(state.stunt.crash)), false);
+    await page.screenshot({ path: `verification/school-road-${end}.png` });
+  }
+});
+
+test('canal access and the stunt district road stay clear of scenery', { timeout: 60_000 }, async t => {
+  const { page } = await openGame(t, { origin: await gameSourceOrigin(), profile: { serviceWorkers: 'block' } });
+  await page.locator('#qualitySelect').selectOption('Medium');
+  await startRide(page);
+  const locations = await page.evaluate(async () => {
+    const { DISTRICTS } = await import('/src/config.js');
+    const { legal, obstacleAt, rampAt } = await import('/src/collision.js');
+    const { networkRoads, surfaceAt } = await import('/src/world.js');
+    const access = networkRoads.get('district-access-canal');
+    const { angle } = access.nodes.at(-1);
+    const [ramp] = DISTRICTS.stuntRamps;
+    return {
+      canalCornerClear: !obstacleAt(7.937, 642.6, .8, .4) && legal(7.937, 643.661, 1.526),
+      oldRampClear: !rampAt(-788, 390.3) && legal(-789.494, 392.636, 1.473),
+      movedOffRoad: [-1, 0, 1].every(side => [0, .5, 1].every(step =>
+        surfaceAt(ramp.x + side * ramp.width / 2, ramp.z + step * ramp.length).id !== 'road')),
+      routes: [
+        { x: access.end[0], z: access.end[1], heading: -angle, targetX: 11, screenshot: 'glitch-13-canal-access' },
+        { x: -789.494, z: 392.636, heading: 1.473, targetX: -784, screenshot: 'glitch-14-clear-stunt-road' },
+        { x: ramp.x, z: ramp.z - 10, heading: Math.PI, targetZ: ramp.z + ramp.length, screenshot: 'glitch-14-relocated-ramp' },
+      ],
+    };
+  });
+  assert.ok(locations.canalCornerClear && locations.oldRampClear && locations.movedOffRoad, JSON.stringify(locations));
+  const rider = await page.evaluateHandle(async () => (await import('/src/simulation.js')).p1);
+  for (const { screenshot, ...route } of locations.routes) {
+    await page.evaluate(async ({ rider, x, z, heading }) => {
+      const { freshStuntAt } = await import('/src/simulation.js');
+      const { follow } = await import('/src/world.js');
+      Object.assign(rider, { x, z, heading, velocity: 0, steer: 0, lean: 0, stunt: freshStuntAt(x, z, heading) });
+      follow(1);
+    }, { rider, ...route });
+    await page.keyboard.down('w');
+    try {
+      await page.waitForFunction(({ rider, targetX, targetZ }) => targetX === undefined
+        ? rider.z >= targetZ && rider.stunt.air : rider.x >= targetX && !rider.stunt.air, { rider, ...route });
+    } finally {
+      await page.keyboard.up('w');
+    }
+    assert.equal(await rider.evaluate(state => Boolean(state.stunt.crash)), false);
+    await page.screenshot({ path: `verification/${screenshot}.png` });
+  }
+});
+
+test('canal access leads to a rideable bridge', { timeout: 60_000 }, async (t) => {
+  const { page } = await openGame(t, { origin: await gameSourceOrigin(), profile: { serviceWorkers: 'block' } });
+  await page.locator('#qualitySelect').selectOption('Medium');
+  await startRide(page);
+
+  const crossing = await page.evaluate(async () => {
+    const { DISTRICTS } = await import('/src/config.js');
+    const { legal } = await import('/src/collision.js');
+    const { networkRoads, roadHeight, surfaceAt } = await import('/src/world.js');
+    const { at: [x, z], width } = DISTRICTS.areas.find(area => area.id === 'canal');
+    const bridge = networkRoads.get('district-canal');
+    const access = networkRoads.get('district-access-canal');
+    const fields = networkRoads.get('district-link-fields-canal');
+    const railway = networkRoads.get('district-link-canal-rail');
+    const [, southZ] = bridge.end;
+    const { bankOffset } = DISTRICTS.canal.abutment;
+    return {
+      x, z, southZ,
+      connects: access.start.every((coordinate, i) => coordinate === bridge.start[i]),
+      southConnects: bridge.end.every((coordinate, i) => coordinate === fields.end[i] && coordinate === railway.start[i]),
+      southClear: [bridge.nodes.at(-2), ...fields.nodes.slice(-3), ...railway.nodes.slice(0, 3)]
+        .every(node => surfaceAt(node.x, node.z).id === 'road' && legal(node.x, node.z, node.angle)),
+      stubRemoved: surfaceAt(x, z + DISTRICTS.street.span - 5).id !== 'road',
+      accessClearOfWater: access.nodes.every(node => node.z + access.width / 2 < z - bankOffset),
+      deck: [z - bankOffset, z, z + bankOffset].map(at => roadHeight(x, at)),
+      centerClear: [z - bankOffset, z, z + bankOffset].every(at => legal(x, at, Math.PI)),
+      guardrail: !legal(x + width / 2 - 0.21, z, Math.PI),
+    };
+  });
+  assert.ok(crossing.connects && crossing.accessClearOfWater && crossing.centerClear && crossing.guardrail);
+  assert.ok(crossing.southConnects && crossing.southClear && crossing.stubRemoved, JSON.stringify(crossing));
+  assert.ok(crossing.deck.every(height => height >= 1.8));
+
+  if (!await page.locator('#openDistrictTeleport').isVisible()) {
+    await page.locator('#hudSettings').click();
+    await page.locator('#setting-developerTeleport').check();
+    await page.locator('#closeSettings').click();
+  }
+  await page.locator('#openDistrictTeleport').click();
+  await page.locator('[data-district="canal"]').click();
+  const rider = await page.evaluateHandle(async () => {
+    const { p1 } = await import('/src/simulation.js');
+    return p1;
+  });
+  await page.keyboard.down('w');
+  try {
+    await page.waitForFunction(({ rider, z }) => rider.z >= z - 5, { rider, z: crossing.z });
+    await page.screenshot({ path: 'verification/canal-bridge.png' });
+    await page.waitForFunction(({ rider, southZ }) => rider.z >= southZ - 2, { rider, southZ: crossing.southZ });
+  } finally {
+    await page.keyboard.up('w');
+  }
+  assert.equal(await rider.evaluate(state => Boolean(state.stunt.crash)), false);
+  await page.evaluate(async ({ x, southZ }) => {
+    const { cameraState } = await import('/src/simulation.js');
+    const { gameState } = await import('/src/state.js');
+    gameState.mode = 'photo';
+    Object.assign(cameraState, { x: x + 13, y: 20, z: southZ + 21, tx: x, ty: 0, tz: southZ - 8, roll: 0 });
+    gameState.renderWorld();
+  }, crossing);
+  await page.locator('#view').screenshot({ path: 'verification/canal-south-junction.png' });
+});
+
 test('two phone controllers join and the views split', { timeout: 90_000 }, async (t) => {
   const { context, page } = await openGame(t);
   await page.locator('#qualitySelect').selectOption('Low');
@@ -1072,7 +1579,7 @@ test('two phones ride independently in an online room', { timeout: 90_000 }, asy
   ));
   await rider.locator('#splitDivider').waitFor({ state: 'hidden' });
   await host.locator('#splitDivider').waitFor({ state: 'hidden' });
-  await host.locator('#touchWalk').tap();
+  await host.getByRole('button', { name: 'Exit', exact: true }).tap();
   await rider.waitForFunction(() => window.__onlineTest.slots.some(slot =>
     slot.name === 'Host Rider' && slot.vehicle === 'foot',
   ));
@@ -1166,4 +1673,361 @@ test('invalid invites can create a clean room and relay-only mode uses refreshed
     config.iceTransportPolicy === 'relay' && config.iceServers.some(server => server.username === 'host-renewed')));
   await host.keyboard.press('F6');
   await host.locator('#networkDebugInfo').getByText(/TURN credentials loaded \(relay-only test\)/).waitFor();
+});
+
+for (const [width, height, phone] of [[844, 390, true], [1280, 720, false]]) {
+  test(`railway geometry, crossing, banner and flicker at ${width}x${height}`, { timeout: 120_000 }, async (t) => {
+    const origin = await gameSourceOrigin();
+    await fetch(origin + '/src/main.js').catch(() => {});
+    const profile = { viewport: { width, height }, isMobile: phone, hasTouch: phone, deviceScaleFactor: 1, serviceWorkers: 'block' };
+    const { page } = await openGame(t, { origin, profile });
+    await page.locator('#qualitySelect').selectOption(phone ? 'Phone' : 'Medium');
+    await startRide(page, phone);
+
+    // Verify replayOffer close button lives strictly inside #replayOffer's own box
+    const replayBoxCheck = await page.evaluate(async () => {
+      const { gameState } = await import('/src/state.js');
+      const offer = document.getElementById('replayOffer');
+      const dismiss = document.getElementById('dismissReplayOffer');
+      const wasHidden = offer.hidden;
+      offer.hidden = false;
+      const o = offer.getBoundingClientRect(), d = dismiss.getBoundingClientRect();
+      offer.hidden = wasHidden;
+      return {
+        inside: d.left >= o.left && d.right <= o.right && d.top >= o.top && d.bottom <= o.bottom,
+        mode: gameState.mode,
+      };
+    });
+    assert.equal(replayBoxCheck.inside, true);
+
+    const validation = await page.evaluate(async () => {
+      const { networkRoads, districtCell, cellKey, cellSize, surfaceAt, roadHeight } = await import('/src/world.js');
+      const { validateRailway, validateRailwayCells, railwayTrack, nearestOnRailway } = await import('/src/railway.js');
+      const { COLONY, RAILWAY } = await import('/src/config.js');
+      const track = railwayTrack();
+      const cells = [];
+      for (let cx = -5; cx <= -1; cx++) {
+        for (let cz = 7; cz <= 10; cz++) {
+          cells.push({ cx, cz, cell: districtCell(cellKey(cx, cz)) });
+        }
+      }
+      const roadIssues = validateRailway([...networkRoads.values()], COLONY.buildings, []);
+      const cellIssues = validateRailwayCells(cells, cellSize);
+      const ballastSample = track.pointAtS(track.totalLength - 95);
+      const ballastSurf = surfaceAt(ballastSample.x, ballastSample.z);
+      const crossSurf = surfaceAt(RAILWAY.crossingX, RAILWAY.crossingZ);
+      const crossHeight = roadHeight(RAILWAY.crossingX, RAILWAY.crossingZ);
+      const hit = nearestOnRailway(RAILWAY.crossingX, RAILWAY.crossingZ);
+      return {
+        roadIssues,
+        cellIssues,
+        ballastSound: ballastSurf.sound,
+        crossSound: crossSurf.sound,
+        crossHeight,
+        inCrossing: hit?.inCrossing,
+      };
+    });
+    assert.deepEqual(validation.roadIssues, []);
+    assert.deepEqual(validation.cellIssues, []);
+    assert.equal(validation.ballastSound, 'gravel');
+    assert.equal(validation.crossSound, 'dry');
+    assert.ok(validation.crossHeight > 0.1 && validation.inCrossing === true);
+
+    // Teleport to railway district and verify top-centre district banner + no keep-out overlap
+    if (!await page.locator('#openDistrictTeleport').evaluate(button => !button.hidden)) {
+      if (phone) await page.locator('#phoneMenu').tap();
+      await page.locator('#hudSettings')[phone ? 'tap' : 'click']();
+      if (phone) await page.locator('#setting-developerTeleport').tap();
+      else await page.locator('#setting-developerTeleport').check();
+      await page.locator('#closeSettings')[phone ? 'tap' : 'click']();
+      await page.locator('#settingsScreen').waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => !document.querySelector('#hud').inert);
+    }
+    if (phone) await page.locator('#phoneMenu').tap();
+    await page.locator('#openDistrictTeleport')[phone ? 'tap' : 'click']();
+    await page.locator('[data-district=rail]')[phone ? 'tap' : 'click']();
+    await page.locator('#districtBanner').waitFor();
+    const bannerBox = await page.evaluate(() => {
+      const el = document.getElementById('districtBanner');
+      const r = el.getBoundingClientRect();
+      const keepTop = innerHeight * 0.275;
+      return { text: el.textContent.trim(), top: r.top, bottom: r.bottom, center: (r.left + r.right) / 2, keepTop };
+    });
+    assert.match(bannerBox.text, /RAILWAY LEVEL CROSSING/i);
+    assert.ok(bannerBox.top >= 8 && bannerBox.bottom <= bannerBox.keepTop, JSON.stringify(bannerBox));
+    assert.ok(Math.abs(bannerBox.center - width / 2) <= 2, JSON.stringify(bannerBox));
+
+    // Ride across the crossing and across the curved rails outside the crossing (should never get stuck)
+    await page.keyboard.down('w');
+    await page.waitForTimeout(800);
+    await page.keyboard.up('w');
+    const rideStats = await page.evaluate(async () => {
+      const { p1 } = await import('/src/simulation.js');
+      const { renderStats } = await import('/src/perf.js');
+      const { railwayTrack } = await import('/src/railway.js');
+      const track = railwayTrack();
+      const crossTarget = track.pointAtS(track.totalLength * 0.42);
+      p1.x = crossTarget.x; p1.z = crossTarget.z - 6; p1.heading = Math.PI; p1.velocity = 8;
+      return { z: p1.z, crashed: Boolean(p1.stunt.crash), calls: renderStats.calls, triangles: renderStats.triangles };
+    });
+    assert.equal(rideStats.crashed, false);
+    assert.ok(!phone || (rideStats.calls <= 240 && rideStats.triangles <= 300_000), JSON.stringify(rideStats));
+
+    // Drive over rails outside crossing
+    await page.keyboard.down('w');
+    await page.waitForTimeout(700);
+    await page.keyboard.up('w');
+    const crossedOffRoad = await page.evaluate(async () => {
+      const { p1 } = await import('/src/simulation.js');
+      return { z: p1.z, crashed: Boolean(p1.stunt.crash), stuckTime: p1.stuckTime || 0 };
+    });
+    assert.equal(crossedOffRoad.crashed, false);
+    assert.ok(crossedOffRoad.stuckTime < 0.5);
+
+    // Take 6 railway screenshots (close, mid, far, crossing, end, night) and run flicker check at crossing
+    const shots = await page.evaluate(async () => {
+      const { railwayTrack } = await import('/src/railway.js');
+      const { RAILWAY } = await import('/src/config.js');
+      const track = railwayTrack();
+      const closePt = track.pointAtS(track.totalLength * 0.34);
+      const midPt = track.pointAtS(track.totalLength * 0.24);
+      const yardPt = track.pointAtS(track.totalLength - 36);
+      return [
+        { name: 'close', x: closePt.x, z: closePt.z - 4.2, heading: Math.PI },
+        { name: 'mid', x: midPt.x - 6, z: midPt.z - 14, heading: Math.PI * 0.9 },
+        { name: 'far', x: RAILWAY.crossingX, z: RAILWAY.crossingZ - 52, heading: Math.PI },
+        { name: 'crossing', x: RAILWAY.crossingX, z: RAILWAY.crossingZ - 14, heading: Math.PI },
+        { name: 'end', x: yardPt.x - 16, z: yardPt.z - 7, heading: Math.PI * 0.65 },
+        { name: 'night', x: RAILWAY.crossingX, z: RAILWAY.crossingZ - 16, heading: Math.PI, night: true },
+      ];
+    });
+    for (const shot of shots) {
+      await page.evaluate(async s => {
+        const { p1 } = await import('/src/simulation.js');
+        const { prepareVehicleCells } = await import('/src/collision.js');
+        const { advanceLight, cycleDay, follow } = await import('/src/world.js');
+        const { renderStats } = await import('/src/perf.js');
+        const { gameState } = await import('/src/state.js');
+        while (gameState.dayIndex !== (s.night ? 2 : 0)) cycleDay();
+        advanceLight(10);
+        gameState.skyDirty = true;
+        p1.x = s.x; p1.z = s.z; p1.heading = s.heading; p1.velocity = 0; p1.steer = 0;
+        prepareVehicleCells(s.x, s.z);
+        follow(1);
+        gameState.renderWorld();
+        await new Promise(resolve => {
+          const deadline = performance.now() + 5000;
+          function waitReady() {
+            follow(1); gameState.renderWorld();
+            if (renderStats.pendingChunks === 0 || performance.now() > deadline) resolve();
+            else requestAnimationFrame(waitReady);
+          }
+          requestAnimationFrame(waitReady);
+        });
+      }, shot);
+      await page.waitForTimeout(80);
+      await page.screenshot({ path: `verification/railway-${shot.name}-${width}x${height}.png`, scale: 'css' });
+      if (shot.name === 'crossing' || shot.name === 'close') {
+        await page.evaluate(async () => {
+          const { gameState } = await import('/src/state.js');
+          gameState.mode = 'photo';
+          gameState.renderWorld();
+        });
+        const bufA = await page.locator('canvas#view').screenshot();
+        await page.evaluate(async () => {
+          const { cameraState } = await import('/src/simulation.js');
+          const { gameState } = await import('/src/state.js');
+          cameraState.x += 0.0005; gameState.renderWorld();
+          cameraState.x -= 0.0005; gameState.renderWorld();
+        });
+        const bufB = await page.locator('canvas#view').screenshot();
+        await page.evaluate(async () => { (await import('/src/state.js')).gameState.mode = 'ride'; });
+        assert.equal(Buffer.compare(bufA, bufB), 0, `Canvas flicker detected at railway ${shot.name}`);
+      }
+    }
+  });
+}
+
+test('glitch reports are archived and duplicates preserve the verified resolution', { timeout: 60_000 }, async t => {
+  const origin = await gameSourceOrigin();
+  const { page } = await openGame(t, { origin, profile: { serviceWorkers: 'block' } });
+  await startRide(page);
+  await page.locator('#openGlitchReport').click();
+  await page.locator('#glitchNoteInput').fill('unwanted road');
+  await page.locator('#glitchNoteInput').press('Enter');
+  await page.locator('#notificationArea').getByText('Saved 1 to glitch-reports').waitFor();
+  const { id } = await page.evaluate(() => JSON.parse(localStorage.getItem('palwal-glitches-v1'))[0]);
+  const report = (await listGlitchReports(testReportFolder)).find(entry => entry.id === id);
+  assert.equal(report.status, 'open');
+  assert.equal(report.note, 'unwanted road');
+  assert.match(report.screenshot, /^data:image\/jpeg;base64,/);
+  const resolved = await resolveGlitchReport(id, 'Verified test fix', testReportFolder);
+  assert.equal(resolved.status, 'resolved');
+  assert.ok(resolved.resolvedAt);
+  assert.equal(resolved.screenshot, report.screenshot);
+  const postReport = requestOrigin => fetch(origin + '/__palwal/glitch-reports', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: requestOrigin },
+    body: JSON.stringify(report),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal((await postReport(origin)).status, 200);
+  assert.equal((await postReport('https://example.test')).status, 403);
+  assert.deepEqual((await listGlitchReports(testReportFolder)).find(entry => entry.id === id), resolved);
+  const storedPath = relative(process.cwd(), resolve(testReportFolder, id + '.json')).replaceAll('\\', '/');
+  const download = await fetch(new URL(storedPath, origin), { signal: AbortSignal.timeout(5000) });
+  assert.equal(download.status, 403);
+  await page.screenshot({ path: 'verification/glitch-report-archived.png' });
+});
+
+test('glitch reporter, world validator, flicker check, and baseline views across all districts', { timeout: 120_000 }, async t => {
+  await mkdir('verification/baseline', { recursive: true });
+  const origin = await gameSourceOrigin();
+  await fetch(origin + '/src/main.js').catch(() => {});
+  const { page } = await openGame(t, { origin, profile: { viewport: { width: 1280, height: 720 }, serviceWorkers: 'block' } });
+  await startRide(page);
+
+  // 1. Desktop Glitch Reporter: button, F7 quick-save, modal note chips, Download, and Clear
+  await page.locator('#openGlitchReport').waitFor({ state: 'visible' });
+  await page.keyboard.press('F7');
+  await page.locator('#notificationArea').getByText('Saved 1').waitFor({ state: 'visible' });
+
+  await page.locator('#openGlitchReport').click();
+  await page.locator('#glitchReportModal').waitFor({ state: 'visible' });
+  await page.locator('#glitchNoteChips button').first().click();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#downloadGlitchBtn').click(),
+  ]);
+  assert.equal(download.suggestedFilename(), 'glitches.json');
+  await page.locator('#saveGlitchBtn').click();
+  await page.locator('#glitchReportModal').waitFor({ state: 'hidden' });
+
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('palwal-glitches-v1') || '[]'));
+  assert.equal(stored.length, 2);
+  assert.equal(stored[1].note, 'tilted post');
+  assert.equal(stored[1].nearestObjects.length, 15);
+  assert.match(stored[1].screenshot, /^data:image\/jpeg;base64,/);
+  for (const key of ['timestamp', 'camera', 'vehicle', 'district', 'cellId', 'seed', 'timeOfDay', 'quality', 'viewport']) {
+    assert.ok(key in stored[1], `Missing glitch report field ${key}`);
+  }
+
+  await page.locator('#openGlitchReport').click();
+  await page.locator('#clearGlitchBtn').click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('palwal-glitches-v1')), null);
+  await page.locator('#closeGlitchBtn').click();
+  await page.locator('#glitchReportModal').waitFor({ state: 'hidden' });
+
+  // 2. Full-world validator across all 418 streamed cells and 12 districts (zero glitches)
+  const worldReport = await page.evaluate(async () => {
+    const { networkRoads, districtCell, cellKey, cellSize, roadHeight } = await import('/src/world.js');
+    const { validateWorldGlitches } = await import('/src/glitch-validator.js');
+    const { DISTRICT_ENABLED, DISTRICTS } = await import('/src/config.js');
+    const roads = [...networkRoads.values()];
+    const cells = [];
+    for (let cx = -11; cx <= 10; cx++) {
+      for (let cz = -6; cz <= 12; cz++) {
+        cells.push({ cx, cz, cell: districtCell(cellKey(cx, cz)) });
+      }
+    }
+    const issues = validateWorldGlitches(cells, cellSize, roads, (x, z) => roadHeight(x, z));
+    return {
+      issues,
+      areas: DISTRICTS.areas.map(a => ({ id: a.id, x: a.at[0], z: a.at[1], mode: DISTRICT_ENABLED[a.id] })),
+    };
+  });
+  assert.deepEqual(worldReport.issues, []);
+
+  // 3. Safe mode switch verification (DISTRICT_ENABLED supports flat, tilt-free box mode)
+  const safeIssues = await page.evaluate(async () => {
+    const { DISTRICT_ENABLED, DISTRICTS } = await import('/src/config.js');
+    const { makeDistrictCell } = await import('/src/districts.js');
+    const { cellSize, networkRoads, roadHeight } = await import('/src/world.js');
+    const { validateDistrictCell } = await import('/src/glitch-validator.js');
+    const prev = DISTRICT_ENABLED.fields;
+    DISTRICT_ENABLED.fields = 'safe';
+    const area = DISTRICTS.areas.find(a => a.id === 'fields');
+    const cx = Math.floor((area.at[0] + cellSize / 2) / cellSize);
+    const cz = Math.floor(area.at[1] / cellSize);
+    const cell = makeDistrictCell(cx, cz, cellSize, [], () => true);
+    DISTRICT_ENABLED.fields = prev;
+    return {
+      tiltedCount: cell.props.filter(p => Math.abs(p.rx || 0) > 0.001 || Math.abs(p.rz || 0) > 0.001).length,
+      issues: validateDistrictCell(cx, cz, cell, cellSize, [...networkRoads.values()], (x, z) => roadHeight(x, z)),
+    };
+  });
+  assert.equal(safeIssues.tiltedCount, 0);
+  assert.deepEqual(safeIssues.issues, []);
+
+  // 4. 8 baseline views per district (96 screenshots) + flicker test on key areas
+  const flickerAreas = new Set(['bazaar', 'fields', 'canal', 'flyover', 'stunts', 'rail']);
+  for (const area of worldReport.areas) {
+    await page.evaluate(async a => {
+      const { p1, cameraState } = await import('/src/simulation.js');
+      const { prepareVehicleCells } = await import('/src/collision.js');
+      const { follow, roadHeight } = await import('/src/world.js');
+      const { renderStats } = await import('/src/perf.js');
+      const { gameState } = await import('/src/state.js');
+      p1.x = a.x; p1.z = a.z; p1.heading = Math.PI; p1.velocity = 0; p1.steer = 0;
+      prepareVehicleCells(a.x, a.z);
+      follow(1);
+      gameState.renderWorld();
+      await new Promise(resolve => {
+        const deadline = performance.now() + 5000;
+        function step() {
+          follow(1); gameState.renderWorld();
+          if (renderStats.pendingChunks === 0 || performance.now() > deadline) resolve();
+          else requestAnimationFrame(step);
+        }
+        requestAnimationFrame(step);
+      });
+      gameState.mode = 'photo';
+      cameraState.tx = a.x;
+      cameraState.ty = roadHeight(a.x, a.z) + 2.2;
+      cameraState.tz = a.z;
+    }, area);
+    await page.waitForTimeout(200);
+    await page.evaluate(async () => { (await import('/src/state.js')).gameState.renderWorld(); });
+
+    for (let v = 0; v < 8; v++) {
+      await page.evaluate(async ({ a, angle }) => {
+        const { cameraState } = await import('/src/simulation.js');
+        const { roadHeight } = await import('/src/world.js');
+        const { gameState } = await import('/src/state.js');
+        const dist = 26;
+        cameraState.x = a.x + Math.sin(angle) * dist;
+        cameraState.z = a.z + Math.cos(angle) * dist;
+        cameraState.y = roadHeight(a.x, a.z) + 7.5;
+        cameraState.roll = 0;
+        gameState.renderWorld();
+      }, { a: area, angle: (v * Math.PI) / 4 });
+      await page.screenshot({ path: `verification/baseline/${area.id}-view-${v}.png`, scale: 'css' });
+      if (v === 0 && flickerAreas.has(area.id)) {
+        const bufA = await page.locator('canvas#view').screenshot();
+        await page.evaluate(async () => {
+          const { cameraState } = await import('/src/simulation.js');
+          const { gameState } = await import('/src/state.js');
+          cameraState.x += 0.0005; gameState.renderWorld();
+          cameraState.x -= 0.0005; gameState.renderWorld();
+        });
+        const bufB = await page.locator('canvas#view').screenshot();
+        assert.equal(Buffer.compare(bufA, bufB), 0, `Flicker detected at baseline ${area.id}`);
+      }
+    }
+    await page.evaluate(async () => { (await import('/src/state.js')).gameState.mode = 'ride'; });
+  }
+});
+
+test('glitch reporter button appears in Menu on phone landscape emulation', async t => {
+  const { page } = await openGame(t, { profile: { ...devices['iPhone 13'], viewport: { width: 844, height: 390 } } });
+  await startRide(page, true);
+  await page.locator('#phoneMenu').tap();
+  await page.locator('#openGlitchReport').waitFor({ state: 'visible' });
+  await page.locator('#openGlitchReport').tap();
+  await page.locator('#glitchReportModal').waitFor({ state: 'visible' });
+  await page.locator('#saveGlitchBtn').tap();
+  await page.locator('#glitchReportModal').waitFor({ state: 'hidden' });
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('palwal-glitches-v1') || '[]'));
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].viewport.width, 844);
 });

@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { APP_FEATURES } from './src/app-features.js';
+import { glitchReportArchive } from './tools/glitch-report-middleware.js';
 
 const installFiles = ['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/og-image.png'];
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -50,9 +52,14 @@ const installableBuild = {
   },
 };
 
-export default defineConfig({
-  define: { __GAME_VERSION__: JSON.stringify(gameVersion) },
-  plugins: [installableBuild],
+export default defineConfig(({ command, isPreview }) => ({
+  define: {
+    __GAME_VERSION__: JSON.stringify(gameVersion),
+    __GLITCH_REPORT_FOLDER__: JSON.stringify(command === 'serve' && !isPreview),
+  },
+  plugins: [installableBuild, APP_FEATURES.glitchReportFolder && glitchReportArchive(
+    process.env.PALWAL_GLITCH_REPORT_DIR ? resolve(process.env.PALWAL_GLITCH_REPORT_DIR) : undefined,
+  )],
   build: {
     target: 'es2020',
     license: true,
@@ -71,4 +78,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

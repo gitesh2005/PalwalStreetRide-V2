@@ -78,8 +78,8 @@ const MAP_SOURCE={
 };
 const WORLD={
  center:[0,300],
- radius:560,
- softBoundaryStart:500,
+ radius:1100,
+ softBoundaryStart:1040,
  softBoundaryPush:28,
  softBoundaryDrag:2.4,
  chunkDrawDistance:80,
@@ -91,7 +91,70 @@ const WORLD={
  flipAngleDeg:72,
  minimapZoomLevels:[1,1.8,3.2],
  groundSize:1600,
+ originalRadius:560, expandedGroundSize:2380,
+ stream:{cellSize:100,buildMs:4,buildSteps:8,mergeParts:32,instanceParts:112,combinedLimit:180,cacheCells:7,cacheMs:1600,collisionCells:64,recipeCells:72,vehicleRadius:34},
  speedBreakers:[['main-market',120],['main-south',330],['east-chowk',80],['west-market',90]]
+};
+// Coordinates are in metres. The existing colony coordinates remain unchanged.
+const DISTRICTS={
+ street:{span:86,sideSpan:43,frontage:21,depth:23,plinth:.034,connectorInset:.03,floor:3.05,bridgeHeight:5.2,bridgeRamp:39,bridgeDeck:45},
+ canal:{grade:[42,25,37,25,1.85],accessCurve:[122,777],legacyAccessCurve:[40,1012],southJunctionOffset:49,
+  southLinkWidth:12,junctionPaving:{width:8,depth:11,thickness:.03,top:.023},
+  abutment:{bankOffset:11.4,depth:1.2,deckInset:.12,deckClearance:.23,color:'#85867b'}},
+ flyover:{southApproachCurve:[-655,880]},
+ school:{northApproachCurve:[716,112],southApproachCurve:[716,456]},
+ workshop:{northApproachLength:46,schoolApproachCurve:[716,420]},
+ redundantRoads:['district-main-cross','district-bazaar-close','district-new-close','district-school-cross','district-workshop-cross','district-fields-cross'],
+ areas:[
+  {id:'old',name:'Old Colony',at:[0,26],legacy:true,surface:'paver',width:7,ground:'#a5a66d',palette:['#b78d69','#d4ba9b','#927e79'],buildings:['row','house'],floors:[2,3],props:'lanes'},
+  {id:'bazaar',name:'Sadar Bazaar',at:[-650,165],approach:19,surface:'paver',width:10,ground:'#aa805f',palette:['#cd734c','#d9a34f','#957685','#e4bd84'],buildings:['shop','shop','row','apartment'],floors:[1,3],props:'market'},
+  {id:'main',name:'Palwal Main Road',at:[0,-320],surface:'asphalt',width:19,ground:'#a7a38a',palette:['#ded5c0','#bab7a8','#929d9c'],buildings:['shop','apartment','warehouse'],floors:[2,5],props:'arterial'},
+  {id:'new',name:'Garden Colony',at:[410,-195],surface:'concrete',width:12,ground:'#89a265',palette:['#e7d8b9','#d6a098','#efebd4','#a8bbad'],buildings:['villa','villa','apartment'],floors:[2,3],props:'gardens'},
+  {id:'temple',name:'Temple Square and Park',at:[690,10],surface:'paver',width:9,ground:'#709350',palette:['#e3ba76','#edcf92','#b77d52'],buildings:['temple','house'],floors:[1,2],props:'park'},
+  {id:'school',name:'School and Hospital',at:[716,284],surface:'concrete',width:12,ground:'#9caa7d',palette:['#d9b084','#bc7057','#e8e5d5','#80a8a1'],buildings:['school','hospital','apartment'],floors:[2,4],props:'campus'},
+  {id:'workshop',name:'Petrol and Workshop Strip',at:[685,563],surface:'asphalt',width:15,ground:'#ad8f75',palette:['#d4bb8d','#a59b84','#b96746','#788e89'],buildings:['shop','warehouse','shop'],floors:[1,2],props:'service'},
+  {id:'fields',name:'Kiln and Farm Outskirts',at:[505,912],surface:'dirt',width:8,ground:'#a08953',palette:['#b47750','#c0a271','#946649'],buildings:['warehouse','house'],floors:[1,1],props:'farm'},
+  {id:'canal',name:'Canal Bridge',at:[122,969],surface:'concrete',width:11,ground:'#7d9a72',palette:['#c5b897','#989b85','#a79376'],buildings:['house','warehouse'],floors:[1,2],props:'canal'},
+  {id:'rail',name:'Railway Level Crossing',at:[-315,934],surface:'asphalt',width:11,ground:'#a99a80',palette:['#d4b58a','#aa6247','#decaa9'],buildings:['warehouse','row'],floors:[1,2],props:'railway'},
+  {id:'flyover',name:'West Flyover',at:[-655,690],surface:'asphalt',width:13,ground:'#929985',palette:['#b7b7a9','#8c9b9b','#bea38d'],buildings:['apartment','warehouse'],floors:[2,5],props:'flyover'},
+  {id:'stunts',name:'Construction and Stunt Ground',at:[-810,420],surface:'dirt',width:11,ground:'#ad8e5b',palette:['#bc9865','#a86e4d','#c9bb98'],buildings:['construction','construction','warehouse'],floors:[1,4],props:'construction'},
+ ],
+ links:[['main','new'],['new','temple'],['temple','school'],['school','workshop'],['workshop','fields'],['fields','canal'],['canal','rail'],['rail','flyover'],['flyover','stunts'],['stunts','bazaar'],['bazaar','main']],
+ connections:[['main',[0,-20.4]],['bazaar',[-420,120]],['workshop',[430,555]],['canal',[0,637]],['flyover',[-420,460]],['school',[430,230]],['rail',[-315,460]]],
+ surfaces:{paver:'#ad9d83',asphalt:'#565957',concrete:'#aba9a0',dirt:'#94734c'},
+ pump:{id:'pump-district',name:'Main Road Petrol',x:704,z:587,bayX:699,bayZ:587},
+ station:{id:'district-workshop',kind:'repair',name:'Main Road Workshop',x:700,z:529,color:'#5cc4ff'},
+ speedBreakers:[['district-main',104,.88],['district-school',120,1]],
+ stuntRamps:[{x:-772,z:388,width:3.6,length:4.6,angle:21,direction:1},{x:-778,z:416,width:3.4,length:3.8,angle:27,direction:-1}],
+};
+const RAILWAY={
+ westEnd:[-445,792],westCurveEnd:-325,crossingX:-315,crossingZ:934,eastCurveStart:-300,eastYardStart:-230,eastEnd:[-172,910],
+ step:1.5,gauge:1.435,sleeperSpacing:.6,sleeperLength:2.5,sleeperWidth:.22,sleeperBottom:.078,sleeperTop:.13,
+ ballastBaseWidth:3.8,ballastTopWidth:2.6,ballastBottom:.016,ballastTop:.085,
+ railWebWidth:.075,railWebTop:.185,railHeadWidth:.088,railTop:.205,
+ crossingHalfWidth:6,crossingHalfDepth:2.3,crossingRampDepth:2.2,crossingDeckTop:.194,
+ gate:{postInset:.55,approachInset:.85,height:1.15,openAngle:1.24,armThickness:.11,armDepth:.09,
+  colliderDepth:.2,closeDistance:32,reopenDistance:6,transitionDistance:14,blockedFraction:.85},
+ wheelRadius:.38,bumpHeight:.045,bumpVy:.9,bumpShake:.06,bumpMinSpeed:2.5,bumpCooldown:.28,
+ shuttle:{yardInset:33,westStop:8,dwellSeconds:9,travelSeconds:29,couplerGap:.65,
+  cars:[{kind:'loco',offset:0,length:9.2,width:2.68,height:2.3,axles:[-3.2,-1.6,1.6,3.2]},
+   {kind:'boxcar',offset:15,length:11.4,width:2.72,height:2.2,axles:[-4.1,-2.7,2.7,4.1]}]},
+ colors:{ballast:'#84888a',sleeper:'#5b4534',railWeb:'#494f54',railHead:'#b8c0c6',
+  crossingDeck:'#726e65',crossingTimber:'#6b5542',curb:'#b8b2a2',bufferRed:'#a83c34',bufferWhite:'#efe7d4'}
+};
+const DISTRICT_ENABLED={
+ old:'full',bazaar:'full',main:'full',new:'full',temple:'full',school:'full',
+ workshop:'full',fields:'full',canal:'full',rail:'full',flyover:'full',stunts:'full'
+};
+const GLITCH_REPORTER={
+ storageKey:'palwal-glitches-v1',maxEntries:30,maxImageWidth:640,jpegQuality:.55,nearestCount:15,
+ notes:['tilted post','flicker','floating','stuck','unwanted road','blocked road']
+};
+const SAFETY_RULES={
+ roadMargin:.35,
+ scaleRanges:{
+  prop:[.02,32],building:[.04,28],marking:[.01,20],road:[.015,26],sign:[.015,12],tree:[.2,10]
+ }
 };
 const SURFACES={
  road:{id:'road',grip:1,accel:1,maxSpeed:1,drag:0,particles:null,sound:'dry',color:'#8f9086'},
@@ -100,7 +163,7 @@ const SURFACES={
  grass:{id:'grass',grip:.65,accel:.82,maxSpeed:.84,drag:.65,particles:'grass',sound:'gravel',color:'#8ca05c'},
  mud:{id:'mud',grip:.45,accel:.68,maxSpeed:.68,drag:1.4,particles:'mud',sound:'wet',color:'#6d5d47'}
 };
-const FEATURES={...APP_FEATURES,freeRoam:true,softBoundary:true,chunkScenery:true,minimapZoom:true,autoRight:true,
+const FEATURES={...APP_FEATURES,freeRoam:true,softBoundary:true,chunkScenery:true,streamedWorld:true,chunkedGround:true,glitchGuards:true,districts:true,districtTeleport:true,districtBanner:true,canalBridge:true,westFlyoverConnection:true,oldColonyThroughRoad:true,schoolThroughRoad:true,railway:true,railwayColonyLink:true,railwayShuttle:true,railwayCrossingGates:true,trimDistrictRoadStubs:true,glitchReporter:true,minimapZoom:true,autoRight:true,
  vehicles:true,seatDebug:true,parkTerrainFixes:true,uniqueJumps:true,saveSystem:true,osmMap:true,onlineFreeRoam:true,onlineNetworkDebug:true,phoneOnlineRooms:true,splitScreen:true,economy:true,fuelService:true,activities:true,livingWorld:true,
  animatedRider:true,riderPoseSafety:true,riderModel:true,tyreSamples:true,slopes:false,shortcut:true,waypoints:true,resetToRoad:true,sound:true,engineSamples:true,supraEngineAudio:true,localRadio:true,youtubeRadio:true,ambient:true,timeOfDay:true,personalisation:true,signs:true,
  npcs:true,bikeSelection:true,bestTime:true,ghost:true,collectibles:true,cameraModes:true,
@@ -157,6 +220,8 @@ const DRIFT={
  // High-speed steering & handbrake tuning
  highSpeedSteer:.16,  // old: .23   steering authority fraction at 100 km/h (prevents spinouts)
  steerRate:2.1,       // old: 2.25  base steering yaw rate
+ steeringResponse:{dry:11,wet:5,fullSpeed:3},
+ bikeRoadSteering:{rate:2.65,dry:16,wet:8,fullSpeed:2.1,highSpeedAuthority:.145},
  handbrakeSteer:2.55, // old: 2.85  yaw rate when handbrake is pulled
  decel:4.8,           // old: 4.2   handbrake deceleration (m/s^2)
  coastLoss:.08,       // old: .067  speed bleed during slide
@@ -229,7 +294,8 @@ const AUDIO_MIX={
   landing:['sine',114,38,.23,.48,'lowpass'],impact:['noise',510,93,.15,.32,'lowpass'],
   crash:['noise',1900,110,.46,.64,'lowpass'],crunch:['square',93,33,.25,.17,'lowpass'],
   pickup:['sine',730,1180,.14,.18,'lowpass'],bark:['sawtooth',165,69,.13,.035,'lowpass'],
-  bell:['sine',870,868,1.7,.035,'lowpass'],whistle:['triangle',2650,2850,.28,.09,'bandpass'],pop:['noise',1400,210,.095,.31,'bandpass']
+  bell:['sine',870,868,1.7,.035,'lowpass'],whistle:['triangle',2650,2850,.28,.09,'bandpass'],pop:['noise',1400,210,.095,.31,'bandpass'],
+  railBump:['sine',145,62,.075,.22,'lowpass']
  },
  horn:{notes:[520,650],shape:'triangle',filter:1800,gain:.28,width:.105,gap:.042,attack:.012,release:.034},
  envelopeFloor:.0001
@@ -240,10 +306,10 @@ const TOUCH={buttonSize:56,maxButtonSize:76,steerMin:.5,steerMax:1,deadZone:3,ti
  yawLimit:.48,yawPerPixel:.004,yawReturn:6,hardLandingSpeed:5,lowFuel:15,
  vibration:{crash:[45,30,70],hardLanding:35,coin:18,nitro:30,lowFuel:[20,40,20]}};
 const SETTINGS={key:'palwal-settings-v1',tutorialKey:'palwal-tutorial-v1',tiltMin:.3,tiltMax:2.5,
- defaults:{...AUDIO_MIX.defaults,radioStation:'lofi',onlineName:'',tilt:1,invert:false,tiltSteering:false,leftHanded:false,touchSize:TOUCH.buttonSize,touchSensitivity:1,haptics:true,showTouchButtons:true,uiLayout:'auto',phoneMinimap:true,phoneOpacity:PHONE_UI.opacity,quality:null,autoQuality:true,route:null,mapSource:MAP_SOURCE.mode,mapHeading:false,shake:true,replayPrompts:true,notifications:'all',language:'en',neon:'',led:BIKE_MODS.defaultLed},
+ defaults:{...AUDIO_MIX.defaults,radioStation:'lofi',onlineName:'',tilt:1,invert:false,tiltSteering:false,leftHanded:false,touchSize:TOUCH.buttonSize,touchSensitivity:1,haptics:true,showTouchButtons:true,uiLayout:'auto',phoneMinimap:true,phoneOpacity:PHONE_UI.opacity,quality:null,autoQuality:true,route:null,mapSource:MAP_SOURCE.mode,mapHeading:false,shake:true,replayPrompts:true,notifications:'all',developerTeleport:import.meta.env?.DEV===true,developerGlitchReport:true,language:'en',neon:'',led:BIKE_MODS.defaultLed},
  keys:{KeyW:'Accelerate',KeyS:'Brake / reverse',KeyA:'Steer left',KeyD:'Steer right',Space:'Jump',KeyN:'Nitro',
   KeyB:'Handbrake',KeyH:'Horn',KeyC:'Camera',KeyE:'Walk / roll right',KeyQ:'Roll left',ShiftLeft:'Wheelie',ControlLeft:'Stoppie'},
- reserved:['Escape','F1','F2','F3','Backspace','Equal','NumpadAdd','Minus','NumpadSubtract','KeyP','KeyV','KeyF','KeyR','KeyM','KeyK','KeyT','KeyY','Tab','Enter'],
+ reserved:['Escape','F1','F2','F3','F7','Backspace','Equal','NumpadAdd','Minus','NumpadSubtract','KeyP','KeyV','KeyF','KeyR','KeyM','KeyK','KeyT','KeyY','Tab','Enter'],
  alternatives:{ArrowUp:'KeyW',ArrowDown:'KeyS',ArrowLeft:'KeyA',ArrowRight:'KeyD',ShiftRight:'ShiftLeft',ControlRight:'ControlLeft'}};
 const TEXT={en:{
  "race_help_1": "{0} gas, {1} brake or reverse, {2}/{3} steer",
@@ -598,7 +664,7 @@ const LIVING_WORLD={
  powerCut:{blockLength:135,blockCount:5,cycleSeconds:18,dimFactor:.12},
  dogs:{alertRadius:9.5,chaseSpeed:5.8,maxChaseDist:18,barkCooldown:2.4,restSeconds:4},
  vendors:{stopEveryDist:48,stopSeconds:3.2,bellRadius:20},
- schoolZone:{minZ:372,maxZ:432,limitKmh:30,warnKmh:35,dangerKmh:45,whistleCooldown:8}
+ schoolZone:{minZ:372,maxZ:432,legacyHalfWidth:32,districtHalfWidth:44,districtHalfLength:60,limitKmh:30,warnKmh:35,dangerKmh:45,whistleCooldown:8}
 };
 const CLIP={maxSeconds:20,fps:30,sliceMs:1000,videoBitsPerSecond:2400000,audioBitsPerSecond:128000};
 const FESTIVAL={
@@ -682,8 +748,8 @@ const VEHICLES={
  },
  seatDebug:{step:.01,markerSize:.14,color:'#ff58dd'},
  types:{
-  motorcycle:{id:'motorcycle',label:'Motorcycle',vehicleClass:'bike',width:.78,length:1.95,halfW:.39,halfD:.98,colRad:.40,wheelRadius:.415,speed:1,accel:1,grip:1,turnRate:1,stunts:1,drift:1,canWheelie:true,canBunnyHop:false,canFlip:true,bunnyHopForce:3.65,sound:null},
-  scooter:{id:'scooter',label:'Scooter',vehicleClass:'bike',width:.72,length:1.78,halfW:.36,halfD:.89,colRad:.38,wheelRadius:.28,speed:.82,accel:.96,grip:1.05,turnRate:1.25,stunts:1.15,drift:.85,canWheelie:true,canBunnyHop:false,canFlip:true,bunnyHopForce:3.4,sound:{idle:1830,redline:9100,filter:815,resonance:260,body:.71,harmonics:1.02}},
+  motorcycle:{id:'motorcycle',label:'Motorcycle',vehicleClass:'bike',fuelScale:.25,width:.78,length:1.95,halfW:.39,halfD:.98,colRad:.40,wheelRadius:.415,speed:1,accel:1,grip:1,turnRate:1,stunts:1,drift:1,canWheelie:true,canBunnyHop:false,canFlip:true,bunnyHopForce:3.65,sound:null},
+  scooter:{id:'scooter',label:'Scooter',vehicleClass:'bike',fuelScale:.25,width:.72,length:1.78,halfW:.36,halfD:.89,colRad:.38,wheelRadius:.28,speed:.82,accel:.96,grip:1.05,turnRate:1.25,stunts:1.15,drift:.85,canWheelie:true,canBunnyHop:false,canFlip:true,bunnyHopForce:3.4,sound:{idle:1830,redline:9100,filter:815,resonance:260,body:.71,harmonics:1.02}},
   auto:{id:'auto',label:'Auto-Rickshaw',vehicleClass:'car',width:1.24,length:2.35,halfW:.62,halfD:1.18,colRad:.52,wheelRadius:.28,speed:.72,accel:.86,grip:.92,turnRate:1.18,stunts:.55,drift:.65,canWheelie:false,canBunnyHop:false,canFlip:false,bunnyHopForce:2.4,sound:{idle:1120,redline:6800,filter:480,resonance:155,body:1.15,harmonics:.9}},
   car:{id:'car',label:'Small Car',vehicleClass:'car',width:1.68,length:3.65,halfW:.84,halfD:1.82,colRad:.68,wheelRadius:.34,speed:1.12,accel:.95,grip:1.1,turnRate:.84,stunts:.35,drift:.55,canWheelie:false,canBunnyHop:false,canFlip:false,bunnyHopForce:2.1,sound:{idle:900,redline:6400,filter:380,resonance:130,body:1.25,harmonics:.7}},
   tractor:{id:'tractor',label:'Tractor',vehicleClass:'tractor',width:1.76,length:3.35,halfW:.88,halfD:1.68,colRad:.72,wheelRadius:.56,speed:.56,accel:.82,grip:1.18,turnRate:.76,stunts:.25,drift:.35,canWheelie:false,canBunnyHop:false,canFlip:false,bunnyHopForce:1.8,sound:{idle:620,redline:3600,filter:240,resonance:85,body:1.65,harmonics:.48}},
@@ -745,7 +811,7 @@ const COLONY = {
     {name:'Cream frontage beyond parked cars',x:-(LANE_HALF+3.6),z:-14.8,width:6.8,depth:8.4,height:6.3,wall:'#d7beaa'},
     {name:'Setback terrace behind ornate gate',x:LANE_HALF+7.2,z:2.4,width:6.8,depth:9,height:6.1,wall:'#e1c3bc'},
     {name:'Yellow house with white lane wall',x:LANE_HALF+3.65,z:-14.1,width:6.8,depth:11.9,height:6.4,wall:'#ded084',whiteBase:true},
-    {name:'Dark gate facing lane',x:0,z:-23.8,width:LANE_WIDTH+4.9,depth:6.4,height:5.9,wall:'#d5baae',gate:'black',endFacing:true}
+    {name:'Dark gate facing lane',x:0,z:-23.8,width:LANE_WIDTH+4.9,depth:6.4,height:5.9,wall:'#d5baae',gate:'black',endFacing:true,blocksMainAccess:true}
   ],
   // Ramp positions mark the low edge. Rise angles are degrees, direction is along z.
   ramps:[{x:-1.6,z:58,width:3.4,length:2.7,angle:26,direction:1},
@@ -781,10 +847,10 @@ const COLONY = {
 export {
  WEBGL_LIGHTING,
  ACHIEVEMENTS, ACTIVITIES, AUDIO_MIX, BIKES, BIKE_MODS, CAMERA, CLIP, COLLISION, COLONY,
- DRIFT, EASTER_EGGS, ECONOMY, EXTRAS, FEATURES, FESTIVAL, FX, GAMEPAD, HELMET_CAM, HORN,
+ DISTRICTS, DISTRICT_ENABLED, DRIFT, EASTER_EGGS, ECONOMY, EXTRAS, FEATURES, FESTIVAL, FX, GAMEPAD, GLITCH_REPORTER, HELMET_CAM, HORN,
  JUMPS, LANDMARKS, LANE_HALF, LANE_LIFE, LANE_WIDTH, LIFE, LIGHTING, LIVING_WORLD, MAP_SOURCE,
  NOTIFY, ONLINE_ROAM, PALWAL_PARK, PERFORMANCE, PERSONAL, PHONE_CONTROLLER, PHONE_UI, QUALITY, RACE,
- REPLAY, RIDER, ROAD_NETWORK, SAVE_CONFIG, SCORE_CARD, SETTINGS, SHOP, SPEED_CONFIG, STATIONS,
+ RAILWAY, REPLAY, RIDER, ROAD_NETWORK, SAFETY_RULES, SAVE_CONFIG, SCORE_CARD, SETTINGS, SHOP, SPEED_CONFIG, STATIONS,
  STUNT_CONFIG, STUNT_PARK, SURFACES, TOUCH, TEXT, TRAFFIC, TUTORIAL, VEHICLES, WALK, WEATHER, WORLD,
  settings, settingsLoad, settingsSave, tr,
 };

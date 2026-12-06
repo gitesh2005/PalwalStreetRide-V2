@@ -3,7 +3,7 @@
  * Palwal Street Ride — OpenStreetMap Overpass Downloader & Converter
  * Usage:
  *   1) Fill in CENTER_LAT and CENTER_LON below (or pass --lat=... --lon=...).
- *   2) Run: node tools/fetch-osm.js
+ *   2) Run: npm run fetch:osm -- --lat=28.1487 --lon=77.3320
  *   3) Set MAP_SOURCE.mode = 'osm' (or ?map=osm) in src/config.js.
  *
  * Map data (c) OpenStreetMap contributors (ODbL).
@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ======================== USER CONFIG ========================
 const CENTER_LAT = null; // <FILL IN> e.g. 28.1487
@@ -36,6 +36,7 @@ const ROAD_WIDTHS = {
 function parseArgs(argv) {
   const out = {};
   for (const arg of argv.slice(2)) {
+    if (arg === '--dry-run') { out.dryRun = true; continue; }
     const m = arg.match(/^--(lat|lon|radius|out)=(.+)$/);
     if (m) out[m[1]] = m[1] === 'out' ? m[2] : Number(m[2]);
   }
@@ -223,9 +224,11 @@ async function main() {
   const radius = Number.isFinite(args.radius) && args.radius > 0 ? args.radius : RADIUS_M;
   const outPath = args.out ? path.resolve(args.out) : OUTPUT_PATH;
 
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    console.error('Please fill in CENTER_LAT and CENTER_LON at the top of tools/fetch-osm.js (or pass --lat=.. --lon=..).');
-    process.exit(1);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    throw new Error('Pass valid decimal coordinates with --lat=.. --lon=...');
+  }
+  if ('radius' in args && (!Number.isFinite(args.radius) || args.radius <= 0 || args.radius > 1500)) {
+    throw new Error('--radius must be greater than 0 and at most 1500 metres.');
   }
 
   const query = `[out:json][timeout:25];
@@ -237,6 +240,12 @@ out body;
 >;
 out skel qt;`;
 
+  if (args.dryRun) {
+    console.log(`Dry run: centre ${lat}, ${lon}; radius ${radius} m; output ${outPath}`);
+    console.log(query);
+    return;
+  }
+
   console.log(`Querying Overpass API around (${lat}, ${lon}) radius=${radius}m ...`);
   const osm = await postOverpass(query);
   const colony = convertOverpassToColony(osm, lat, lon, radius);
@@ -246,11 +255,11 @@ out skel qt;`;
   console.log(`Wrote ${colony.roads.length} roads, ${colony.junctions.length} junctions, ${colony.buildings.length} buildings to ${outPath}`);
 }
 
-if (require.main === module) {
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch(err => {
     console.error('fetch-osm failed:', err.message);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
 
-module.exports = { makeProjector, simplifyPolyline, fitBuildingBox, convertOverpassToColony };
+export { makeProjector, simplifyPolyline, fitBuildingBox, convertOverpassToColony };

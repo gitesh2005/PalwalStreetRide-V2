@@ -2,19 +2,19 @@ import {
  effect, updateEngine,
 } from './audio.js';
 import {
- findNearestFreeSpot, groundPitch, legal, rampAt, rampDistance, rampHeight, rampHeightAt,
+ findNearestFreeSpot, groundPitch, legal, prepareVehicleCells, rampAt, rampDistance, rampHeight, rampHeightAt,
  rampSide, resetToRoad, resolveBikeCollision, resolveBikeObstacles, triggerUnstuckFlash,
 } from './collision.js';
 import {
  ACHIEVEMENTS, BIKES, CAMERA, COLLISION, DRIFT, ECONOMY, FEATURES, FX, JUMPS, PALWAL_PARK,
- PERFORMANCE, PERSONAL, PHONE_CONTROLLER, RACE, REPLAY, RIDER, SAVE_CONFIG, SPEED_CONFIG,
+ PERFORMANCE, PERSONAL, PHONE_CONTROLLER, RACE, RAILWAY, REPLAY, RIDER, SAVE_CONFIG, SPEED_CONFIG,
  STUNT_CONFIG, STUNT_PARK, TOUCH, VEHICLES, WEATHER, WORLD, settings, tr,
 } from './config.js';
 import {
  clearInput, gamepadState, getPlayerInput, idlePlayerInput, keys, pollGamepad, touchKeys,
 } from './input.js';
 import {
- checkPhoneHealth, isTwoPlayer, onlineState, opponentActor, phoneInputActive, raceState,
+ checkPhoneHealth, isTwoPlayer, onlineSlots, onlineState, opponentActor, phoneInputActive, raceState,
  sendPhoneEvent, sendPhoneTelemetry, sendRaceWin, syncSplitHud, updateOnlineRoam, updateRace,
 } from './multiplayer.js';
 import {
@@ -40,12 +40,13 @@ import {
 } from './vehicles.js';
 import {
  L, TAU, activeActivity, advanceLight, advanceTrails, bike, byId, cameraMode, cancelActivity,
- clamp, effectiveLight, emitTrail, follow, fuelServiceEnabled, light, marks, mix,
+ clamp, districtsAvailable, effectiveLight, emitTrail, follow, fuelServiceEnabled, light, marks, mix,
  parkedVehicleGround, powerCutLanterns, raceGates, radians, rainAmount, resetExtras,
  roadHeight, smoke, speedBreakerList, surfaceAt, syncContextPrompt, trailPools,
  updateActivities, updateAmbientLabels, updateEconomy, updateExtras, updateLivingWorld,
  walkCameraBlend,
 } from './world.js';
+import { nearestOnRailway } from './railway.js';
 import { gameState } from './state.js';
 import { vibrateGame } from './touch.js';
 
@@ -322,8 +323,13 @@ function steppedAirFor(s,inp,dt,slot=1){
  s.stunt.roll+=airTurnFor(s,1,Number(inp.rollL)-Number(inp.rollR),dt,'LEFT ROLL','RIGHT ROLL');
  s.stunt.yaw+=airTurnFor(s,2,inp.steer,dt,'RIGHT SPIN','LEFT SPIN');
  const angle=s.heading+s.stunt.yaw;
- s.x+=Math.sin(s.heading)*s.velocity*dt;s.z-=Math.cos(s.heading)*s.velocity*dt;
- resolveBikeObstacles(s,angle,s.heading,roadHeight(s.x,s.z)+s.stunt.height,dt);
+ const subSteps=Math.max(1,Math.ceil(Math.abs(s.velocity)*dt/COLLISION.maxStepDistance));
+ const subDt=dt/subSteps;
+ for(let si=0;si<subSteps;si++){
+  const refX=s.x,refZ=s.z;
+  s.x+=Math.sin(s.heading)*s.velocity*subDt;s.z-=Math.cos(s.heading)*s.velocity*subDt;
+  resolveBikeObstacles(s,angle,s.heading,roadHeight(s.x,s.z)+s.stunt.height,subDt,refX,refZ);
+ }
  s.stunt.height+=s.stunt.vy*dt-cfg.gravity*dt*dt/2;s.stunt.vy-=cfg.gravity*dt;
  const r=rampAt(s.x,s.z),floor=r?rampHeightAt(r,s.x,s.z):0;
  const wheelBottom=s.stunt.height+pivotY+(.42-pivotY)*Math.cos(s.stunt.pitch)*Math.cos(s.stunt.roll)
@@ -396,6 +402,26 @@ function groundStuntFor(s,inp,dt,fromX,fromZ){
    s.stunt.height=Math.max(s.stunt.height,.06);
   }
   s.stunt.onBreaker=onBreaker;
+ }
+ if(!r&&!s.stunt.air&&FEATURES.railway&&districtsAvailable()){
+  const railHit=nearestOnRailway(s.x,s.z);
+  const onRail=Boolean(railHit&&!railHit.inCrossing&&railHit.dist<=RAILWAY.sleeperLength/2);
+  s.railBumpCd=Math.max(0,(s.railBumpCd||0)-dt);
+  const speed=Math.abs(s.velocity);
+  const halfG=RAILWAY.gauge/2;
+  const crossedRail=railHit&&!railHit.inCrossing&&speed>RAILWAY.bumpMinSpeed&&
+   ((onRail&&!s.stunt.onRail)||(s.railLastLat!==undefined&&
+    (Math.sign(s.railLastLat-halfG)!==Math.sign(railHit.lateral-halfG)||
+     Math.sign(s.railLastLat+halfG)!==Math.sign(railHit.lateral+halfG))));
+  if(crossedRail&&s.railBumpCd<=0){
+   s.stunt.shake=Math.max(s.stunt.shake,RAILWAY.bumpShake);
+   s.stunt.vy=Math.max(s.stunt.vy||0,Math.min(RAILWAY.bumpVy,speed*.05));
+   s.stunt.height=Math.max(s.stunt.height,RAILWAY.bumpHeight);
+   s.railBumpCd=RAILWAY.bumpCooldown;
+   if(s===p1)effect('railBump');
+  }
+  s.stunt.onRail=onRail;
+  s.railLastLat=onRail?railHit.lateral:undefined;
  }
  const vSpec=activeVehicleSpec(s);
  const fast=s.velocity*3.6>cfg.minBalanceKmh;
@@ -591,11 +617,14 @@ function moveBikeFor(s,inp,dt,clockRate,slot=1){
   else if(inp.gas&&!throttleIntoWall)s.velocity=Math.min(maxNormal,s.velocity+(outOfFuel?ECONOMY.limpAccel:s.velocity<0?10:SPEED_CONFIG.ACCELERATION*vAcc*surf.accel)*dt);
   else s.velocity=Math.sign(s.velocity)*Math.max(0,Math.abs(s.velocity)-(1.5+surf.drag+.055*Math.abs(s.velocity)+(outOfFuel?1.4:0))*dt);
   if(surf.drag>0&&Math.abs(s.velocity)>2)s.velocity-=Math.sign(s.velocity)*surf.drag*.35*dt;
-  s.steer=mix(s.steer,turn,1-Math.exp(-(11-wet*6)*dt));
-  const steerHigh=DRIFT.highSpeedSteer;
-  const strength=clamp(Math.abs(s.velocity)/3,0,1)/(1+(1/steerHigh-1)*clamp(Math.abs(s.velocity)*3.6/SPEED_CONFIG.MAX_SPEED,0,1.2));
+  const bikeSteering=!sliding&&vClass==='bike'?DRIFT.bikeRoadSteering:null;
+  const response=bikeSteering||DRIFT.steeringResponse;
+  s.steer=mix(s.steer,turn,1-Math.exp(-mix(response.dry,response.wet,wet)*dt));
+  const steerHigh=bikeSteering?.highSpeedAuthority??DRIFT.highSpeedSteer;
+  const strength=clamp(Math.abs(s.velocity)/response.fullSpeed,0,1)/(1+(1/steerHigh-1)*clamp(Math.abs(s.velocity)*3.6/SPEED_CONFIG.MAX_SPEED,0,1.2));
   const steerDir=s.velocity>=0?1:-1;
-  const angle=s.heading+s.steer*steerDir*strength*gripScale*vStr*(inp.hand&&sliding?DRIFT.handbrakeSteer:DRIFT.steerRate)*dt;
+  const steerRate=inp.hand&&sliding?DRIFT.handbrakeSteer:bikeSteering?.rate??DRIFT.steerRate;
+  const angle=s.heading+s.steer*steerDir*strength*gripScale*vStr*steerRate*dt;
   if(sliding&&!inp.hand)s.velocity*=Math.exp(-DRIFT.coastLoss*dt);
   const slipCap=DRIFT.maxAngle*driftScale;
   const lag=(st.slipAngle||0)-(angle-s.heading);
@@ -604,24 +633,32 @@ function moveBikeFor(s,inp,dt,clockRate,slot=1){
   const lateral=FEATURES.drift&&driftScale>0?mix(lag,desired,1-Math.exp(-latRate*dt)):0;
   s.hitFxCooldown=Math.max(0,(s.hitFxCooldown||0)-dt);
   const travel=angle+clamp(lateral,-slipCap,slipCap);
-  s.x+=Math.sin(travel)*s.velocity*dt;s.z-=Math.cos(travel)*s.velocity*dt;s.heading=angle;
-  const col=resolveBikeObstacles(s,angle,travel,roadHeight(s.x,s.z)+st.height,dt);
-  const clear=col.hitCount===0;
+  const subSteps=Math.max(1,Math.ceil(Math.abs(s.velocity)*dt/COLLISION.maxStepDistance));
+  const subDt=dt/subSteps,slipOff=travel-angle;
+  s.heading=angle;
+  let totalHits=0,hitNx=0,hitNz=0;
+  for(let si=0;si<subSteps;si++){
+   const refX=s.x,refZ=s.z,subTravel=s.heading+slipOff;
+   s.x+=Math.sin(subTravel)*s.velocity*subDt;s.z-=Math.cos(subTravel)*s.velocity*subDt;
+   const subCol=resolveBikeObstacles(s,s.heading,subTravel,roadHeight(s.x,s.z)+st.height,subDt,refX,refZ);
+   if(subCol.hitCount>0){totalHits+=subCol.hitCount;hitNx=subCol.nx;hitNz=subCol.nz;}
+  }
+  const clear=totalHits===0;
   const vx=s.x-previousX,vz=s.z-previousZ,moved=Math.hypot(vx,vz);
-  if((inp.gas||inp.brake)&&col.hitCount>0&&moved<COLLISION.stuckMoveThreshold*dt){
+  if((inp.gas||inp.brake)&&totalHits>0&&moved<COLLISION.stuckMoveThreshold*dt){
    s.stuckTime=(s.stuckTime||0)+dt;
    if(s.stuckTime>=COLLISION.stuckTeleportSeconds){
-    const free=findNearestFreeSpot(s.x,s.z,s.heading,2,24,2);
+    const free=findNearestFreeSpot(s.x,s.z,s.heading,2,24,2,true)||(!legal(s.x,s.z,s.heading)?findNearestFreeSpot(s.x,s.z,s.heading,2,24,2,false):null);
     if(free){if(s===p1)resetReplay();s.x=free[0];s.z=free[1];}
     else resetToRoad(slot);
     s.stuckTime=0;s.nudgedThisStuck=false;
     if(s===p1){triggerUnstuckFlash();showToast('Unstuck!');}
    }else if(s.stuckTime>=COLLISION.stuckNudgeSeconds&&!s.nudgedThisStuck){
-    const free=findNearestFreeSpot(s.x,s.z,s.heading,.8,3.6,.7);
+    const free=findNearestFreeSpot(s.x,s.z,s.heading,.8,3.6,.7,true);
     if(free){s.x=free[0];s.z=free[1];}
     else{
-     s.x+=col.nx*COLLISION.stuckBackwardNudge-fxH*(COLLISION.stuckBackwardNudge*.5);
-     s.z+=col.nz*COLLISION.stuckBackwardNudge-fzH*(COLLISION.stuckBackwardNudge*.5);
+     s.x+=hitNx*COLLISION.stuckBackwardNudge-fxH*(COLLISION.stuckBackwardNudge*.5);
+     s.z+=hitNz*COLLISION.stuckBackwardNudge-fzH*(COLLISION.stuckBackwardNudge*.5);
     }
     if(inp.gas)s.velocity=-Math.max(COLLISION.minBounceSpeed,2.4);
     s.nudgedThisStuck=true;
@@ -682,6 +719,11 @@ function frame(now){
  try{
   const raw=Math.max(0,(now-gameState.previous)/1000),delta=Math.min(raw,.12);gameState.previous=now;monitorFps(raw);samplePerf(raw);
   pollGamepad();checkPhoneHealth(now);sendPhoneTelemetry(false,now);updateRace(delta,now);updateOnlineRoam(delta,now);
+  if(FEATURES.streamedWorld&&gameState.mode==='ride'){
+   prepareVehicleCells(playerX(),playerZ());
+   if(isTwoPlayer())prepareVehicleCells(p2.x,p2.z);
+   if(onlineState.connected)for(const slot of onlineSlots)if(slot.active&&slot.actor.visible)prepareVehicleCells(slot.actor.x,slot.actor.z);
+  }
   if(gameState.mode==='ride'){updateEconomy(delta);updateActivities(delta);updateLivingWorld(delta);}
   syncContextPrompt();
   if(FEATURES.saveSystem&&gameState.mode==='ride'&&started&&now-lastSaveAt>=SAVE_CONFIG.intervalSeconds*1000)saveProgress();

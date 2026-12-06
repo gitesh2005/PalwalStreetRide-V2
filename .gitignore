@@ -1,4 +1,6 @@
 verification/
+/glitch-reports/*
+!/glitch-reports/README.md
 node_modules/
 dist/
 .env

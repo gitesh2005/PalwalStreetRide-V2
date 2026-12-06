@@ -410,6 +410,8 @@ body:not(.layout-phone) .phone-ui-only {
 .layout-phone #hud:has(#routeBox:not([hidden]), #onlineCommBar:not([hidden])) #replayOffer { top: calc(var(--phone-top) + 54px); }
 .layout-phone #hud #replayOffer button { min-width: 0; min-height: 32px; }
 .layout-phone #hud #replayOffer #dismissReplayOffer { min-width: 32px; }
+.layout-phone #hud .district-banner { top: calc(var(--phone-top) + 2px); font-size: 11px; padding: 3px 9px; }
+.layout-phone #hud:has(#routeBox:not([hidden]), #onlineCommBar:not([hidden])) .district-banner { top: calc(var(--phone-top) + 54px); }
 .layout-phone #hud #replayControls { top: auto; bottom: var(--phone-drive-bottom); }
 .layout-phone #tutorialTip { top: 21%; max-width: min(400px, 58vw); }
 .layout-phone.is-replaying #hud > :is(.topbar, .mapbox, .speed, .touch, .race-hud) { display: none; }

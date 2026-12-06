@@ -21,7 +21,7 @@ import { phonePointer } from './phone.js';
 import { notify } from './notifications.js';
 import { showToast } from './ui.js';
 
-const renderStats={fps:0,calls:0,triangles:0};
+const renderStats={fps:0,calls:0,triangles:0,chunks:0,pendingChunks:0,chunkBuildMs:0,chunkPeakMs:0,geometries:0,textures:0};
 let perfTime=0,renderedFrames=0;
 let qualityStep=0,qualityTime=0,qualityFrames=0,recoveryTime=0,nextPaint=0,batteryLimited=false;
 let qualityNote='';
@@ -97,7 +97,8 @@ function updatePerfStats(){
  if(!el.hidden){
   const stats=Math.round(renderStats.fps)+' FPS · '+renderStats.calls+' draw calls · '+renderStats.triangles+' triangles';
   const audio=engine?engine.riders.map((r,i)=>i===0||isTwoPlayer()?Math.round(r.rpm)+' RPM G'+(r.gear+1):'').filter(Boolean).join(' / '):'idle';
-  el.textContent=stats+'\nAudio: '+audio+' · '+(engine?.voiceCount??0)+' voices'+(qualityNote?'\n'+qualityNote:'');
+  el.textContent=stats+'\nChunks: '+renderStats.chunks+' loaded · '+renderStats.pendingChunks+' pending · '+renderStats.chunkBuildMs.toFixed(1)+' ms build (peak '+renderStats.chunkPeakMs.toFixed(1)+' ms)'+
+   '\nAudio: '+audio+' · '+(engine?.voiceCount??0)+' voices'+(qualityNote?'\n'+qualityNote:'');
  }
 }
 function paintFrame(now,draw){

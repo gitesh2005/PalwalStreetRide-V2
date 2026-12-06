@@ -5,9 +5,9 @@ import {
  obstacleAt, rebuildObstacleGrid,
 } from './collision.js';
 import {
- ACTIVITIES, CAMERA, COLONY, DRIFT, EASTER_EGGS, ECONOMY, EXTRAS, FEATURES, FESTIVAL, FX,
+ ACTIVITIES, CAMERA, COLONY, DISTRICTS, DISTRICT_ENABLED, DRIFT, EASTER_EGGS, ECONOMY, EXTRAS, FEATURES, FESTIVAL, FX,
  HELMET_CAM, HORN, JUMPS, LANDMARKS, LANE_HALF, LANE_LIFE, LANE_WIDTH, LIFE, LIGHTING,
- LIVING_WORLD, MAP_SOURCE, PALWAL_PARK, PERSONAL, QUALITY, ROAD_NETWORK, SAVE_CONFIG,
+ LIVING_WORLD, MAP_SOURCE, PALWAL_PARK, PERSONAL, QUALITY, RAILWAY, ROAD_NETWORK, SAFETY_RULES, SAVE_CONFIG,
  SHOP, SPEED_CONFIG, STUNT_PARK, SURFACES, TRAFFIC, WALK, WEATHER, WORLD, settings,
  settingsLoad, settingsSave, tr,
 } from './config.js';
@@ -41,6 +41,8 @@ import { gameState } from './state.js';
 import { isPhoneLayout, phoneContextEnabled, setupPhoneContextAction, updatePhoneContextAction } from './phone-ui.js';
 import { refuelHint } from './fuel-copy.js';
 import { notify, setSchoolNotification } from './notifications.js';
+import { districtRoads, makeDistrictCell } from './districts.js';
+import { buildRailwayShuttle, nearestOnRailway, railwayCrossingHeight } from './railway.js';
 
 let
  coins, dust, grassPool, mudPool, smoke, marks, rainPool, splashPool, smokeWait, dustCursor,
@@ -106,7 +108,7 @@ function buildStreet(){
   ];
   for(const [k,x,z,rx,rz,a] of fixedZones)addSurfaceZone(k,x,z,rx,rz,a);
   for(let i=0;i<36;i++){
-   const ang=wRand()*TAU,dist=45+wRand()*(WORLD.softBoundaryStart-80);
+   const ang=wRand()*TAU,dist=45+wRand()*(WORLD.originalRadius-140);
    const x=WORLD.center[0]+Math.cos(ang)*dist,z=WORLD.center[1]+Math.sin(ang)*dist;
    if(onNetwork(x,z,-14))continue;
    const isMud=i%4===0;
@@ -114,6 +116,30 @@ function buildStreet(){
   }
  }
  populateNetwork();
+ if(FEATURES.districts)for(const spec of districtRoads()){
+  const road=buildRoad(spec);road.from=0;road.to=road.length;
+ }
+ const canalAccess=networkRoads.get('district-access-canal');
+ if(FEATURES.glitchGuards&&canalAccess){
+  const [,exitZ]=canalAccess.end;
+  COLONY.buildings=COLONY.buildings.filter(b=>b.z+b.depth/2+SAFETY_RULES.roadMargin<exitZ||
+   footprintClear(b.x,b.z,b.width,b.depth,b.angle||0,SAFETY_RULES.roadMargin));
+ }
+ const railAccess=networkRoads.get('district-access-rail');
+ if(FEATURES.glitchGuards&&railAccess){
+  const [joinX,joinZ]=railAccess.end;
+  const clearance=railAccess.width/2+SAFETY_RULES.roadMargin;
+  L.trees=L.trees.filter(([x,z])=>z<joinZ||z>joinZ+railAccess.width||Math.abs(x-joinX)>clearance);
+  for(const building of COLONY.buildings){
+   const cos=Math.abs(Math.cos(building.angle||0)),sin=Math.abs(Math.sin(building.angle||0));
+   const halfZ=(sin*building.width+cos*building.depth)/2;
+   if(building.z+halfZ<joinZ||building.z-halfZ>joinZ+railAccess.width)continue;
+   const halfX=(cos*building.width+sin*building.depth)/2;
+   const fromJoin=building.x-joinX;
+   if(Math.abs(fromJoin)<clearance+halfX)building.x=joinX+(Math.sign(fromJoin)||1)*(clearance+halfX);
+  }
+ }
+ if(FEATURES.districts&&FEATURES.stuntPark)for(const ramp of DISTRICTS.stuntRamps)COLONY.ramps.push({...ramp});
  if(FEATURES.landmarkBoards)for(const b of LANDMARKS.boards){
   box('#4f382c',b.x,b.y,b.z,b.width+.1,b.height+.1,.05,0,b.angle);
   const face=label(b.name,b.x+Math.sin(b.angle)*.03,b.y,b.z,b.width,b.height,b.angle);face.houseBoard=true;
@@ -160,7 +186,7 @@ function buildStreet(){
   label('STUNT PARK',STUNT_PARK.minX+.15,3.25,STUNT_PARK.minZ-.22,2.9,.34,Math.PI);
   box('#57594f',STUNT_PARK.minX+.15,1.6,STUNT_PARK.minZ-.15,.16,3.2,.16);
  }
- COLONY.buildings.forEach(house);
+ if(!FEATURES.streamedWorld)COLONY.buildings.forEach(house);
  for(const {x,z,length,height,texture,color,network,angle,y} of L.boundary){
   const first=world.length;
   box(color,x+(network?0:.08),height/2,z,network?.26:.16,height,length);
@@ -231,6 +257,10 @@ function buildStreet(){
   for(let k=-2;k<=2;k+=2)box('#e8bd42',p.x+Math.cos(p.angle)*k*(w*.18),.052,p.z-Math.sin(p.angle)*k*(w*.18),w*.16,.07,.57,0,p.angle);
   speedBreakerList.push({x:p.x,z:p.z,cos:Math.cos(p.angle),sin:Math.sin(p.angle),halfW:w/2,halfD:.38});
  }
+ if(FEATURES.districts)for(const [id,along,ratio] of DISTRICTS.speedBreakers){
+  const road=networkRoads.get(id),p=roadPoint(road,along,{});
+  speedBreakerList.push({x:p.x,z:p.z,cos:Math.cos(p.angle),sin:Math.sin(p.angle),halfW:road.width*ratio/2,halfD:.43,expanded:true});
+ }
  if(FEATURES.stuntPark){
   const [x,z]=ROAD_NETWORK.stuntPark.at;
   gate({at:[x+6,z],angle:Math.PI/2,span:5,label:'STUNT PARK'});
@@ -255,11 +285,13 @@ const box=(...a)=>part('box',...a), cyl=(...a)=>part('cyl',...a), cone=(...a)=>p
 function label(txt,x,y,z,w,h,angle=0){
  const p=box('#f8e7b9',x,y,z,w,h,.025,0,angle);p.label=txt;return p;
 }
-let cellSize=ROAD_NETWORK.cellSize;
+let cellSize=FEATURES.streamedWorld?WORLD.stream.cellSize:ROAD_NETWORK.cellSize;
 const emptyCell=[];
 const cellKey=(x,z)=>x*65536+z;
 const cellX=x=>Math.floor((x+cellSize/2)/cellSize);
 const cellAt=(x,z)=>cellKey(cellX(x),Math.floor(z/cellSize));
+const cellColumn=key=>Math.floor((key+32768)/65536);
+const cellRow=key=>key-cellColumn(key)*65536;
 function addToCell(grid,key,item){
  let cell=grid.get(key);if(!cell)grid.set(key,cell=[]);
  cell.push(item);
@@ -268,11 +300,12 @@ function indexArea(grid,item,minX,minZ,maxX,maxZ){
  for(let x=cellX(minX);x<=cellX(maxX);x++)
   for(let z=Math.floor(minZ/cellSize);z<=Math.floor(maxZ/cellSize);z++)addToCell(grid,cellKey(x,z),item);
 }
-const roadIndex=new Map(),patchIndex=new Map(),roadFaces=new Map();
+const roadIndex=new Map(),gradeIndex=new Map(),districtRoadIndex=new Map(),patchIndex=new Map(),roadFaces=new Map();
 const networkRoads=new Map(),junctionByPosition=new Map();
 const pavingY=.03;
 function gradeHeight(road,along){
- if(!FEATURES.slopes||!road.grade)return 0;
+ if((!FEATURES.slopes&&!road.expanded)||!road.grade)return 0;
+ if(road.area&&DISTRICT_ENABLED?.[road.area.id]==='safe')return 0;
  const [start,up,flat,down,rise]=road.grade;
  const offset=along-start;
  return rise*clamp(Math.min(offset/up,(up+flat+down-offset)/down),0,1);
@@ -296,7 +329,12 @@ function buildRoad(road){
  for(let i=1;i<nodes.length;i++){
   const a=nodes[i-1],b=nodes[i],half=road.width/2,dx=b.x-a.x,dz=b.z-a.z;
   const piece={road:compiled,a,b,dx,dz,lengthSq:dx*dx+dz*dz,half};
-  indexArea(roadIndex,piece,Math.min(a.x,b.x)-half,Math.min(a.z,b.z)-half,Math.max(a.x,b.x)+half,Math.max(a.z,b.z)+half);
+  const minX=Math.min(a.x,b.x)-half,minZ=Math.min(a.z,b.z)-half,maxX=Math.max(a.x,b.x)+half,maxZ=Math.max(a.z,b.z)+half;
+  indexArea(roadIndex,piece,minX,minZ,maxX,maxZ);
+  if(road.expanded){
+   indexArea(districtRoadIndex,piece,minX,minZ,maxX,maxZ);
+   if(a.y||b.y)indexArea(gradeIndex,piece,minX-1.5,minZ-1.5,maxX+1.5,maxZ+1.5);
+  }
  }
  return compiled;
 }
@@ -332,13 +370,20 @@ function pieceDistanceSq(piece,x,z,t){
  return dx*dx+dz*dz;
 }
 function roadHeight(x,z){
- if(!FEATURES.slopes)return 0;
+ const crossing=districtsAvailable()?railwayCrossingHeight(x,z):0;
+ const key=cellAt(x,z);
+ const pieces=FEATURES.slopes?roadIndex.get(key):gradeIndex.get(key);
+ if(!pieces)return crossing;
  let best=Infinity,height=0;
- for(const piece of roadIndex.get(cellAt(x,z))||emptyCell){
+ for(const piece of pieces){
   const t=nearestOnPiece(piece,x,z),distance=pieceDistanceSq(piece,x,z,t);
-  if(distance<best){best=distance;height=gradeHeight(piece.road,mix(piece.a.along,piece.b.along,t));}
+  if(piece.road.expanded&&distance>(piece.half+1.5)**2)continue;
+  if(distance<best){
+   best=distance;height=gradeHeight(piece.road,mix(piece.a.along,piece.b.along,t));
+   if(piece.road.expanded&&distance>piece.half**2)height*=clamp((piece.half+1.5-Math.sqrt(distance))/1.5,0,1);
+  }
  }
- return height;
+ return Math.max(height,crossing);
 }
 const junctionPatches=[];
 function addPatch(points,visual=points,center=null){
@@ -445,6 +490,18 @@ function addSurfaceZone(kind,x,z,rx,rz,angle=0){
 }
 function surfaceAt(x,z){
  if(FEATURES.stuntPark&&((x>STUNT_PARK.minX&&x<STUNT_PARK.maxX&&z>=STUNT_PARK.minZ&&z<=STUNT_PARK.maxZ)||((x-ROAD_NETWORK.stuntPark.at[0])**2+(z-ROAD_NETWORK.stuntPark.at[1])**2)<ROAD_NETWORK.stuntPark.radius**2))return SURFACES.paver;
+ if(FEATURES.districts&&!osmLoaded){
+  if(FEATURES.railway){
+   const rHit=nearestOnRailway(x,z);
+   if(rHit&&!rHit.inCrossing&&rHit.dist<=RAILWAY.ballastBaseWidth/2)return SURFACES.dirt;
+  }
+  let nearest=null,best=Infinity;
+  for(const piece of districtRoadIndex.get(cellAt(x,z))||emptyCell){
+   const distance=pieceDistanceSq(piece,x,z,nearestOnPiece(piece,x,z));
+   if(distance<=piece.half**2&&distance<best){nearest=piece;best=distance;}
+  }
+  if(nearest)return SURFACES[nearest.road.surface]||SURFACES.road;
+ }
  if(onNetwork(x,z,0))return SURFACES.road;
  if(onNetwork(x,z,-2))return SURFACES.paver;
  if(parkBuilt&&inPalwalPark(x,z))return SURFACES.grass;
@@ -464,23 +521,30 @@ function roadPlacement(id,along,offset){
  p.x+=Math.cos(p.angle)*offset;p.z-=Math.sin(p.angle)*offset;
  return p;
 }
-function turnParts(first,x,z,angle,y=0){
+function turnParts(first,x,z,angle,y=0,parts=world){
  const c=Math.cos(angle),s=Math.sin(angle);
- for(let i=first;i<world.length;i++){
-  const p=world[i],dx=p.x-x,dz=p.z-z;
+ for(let i=first;i<parts.length;i++){
+  const p=parts[i],dx=p.x-x,dz=p.z-z;
   p.x=x+dx*c+dz*s;p.z=z-dx*s+dz*c;p.y+=y;p.ry+=angle;
  }
 }
-function footprintClear(x,z,w,d,angle){
+function footprintClear(x,z,w,d,angle,margin=0){
  const c=Math.cos(angle),s=Math.sin(angle);
- for(let u=-1;u<=1;u++)for(let v=-1;v<=1;v++)
-  if(onNetwork(x+u*w*c/2+v*d*s/2,z-u*w*s/2+v*d*c/2,0))return false;
+ const su=Math.max(1,Math.ceil(w/3)),sv=Math.max(1,Math.ceil(d/3));
+ for(let iu=-su;iu<=su;iu++){
+  const u=iu/su;
+  for(let iv=-sv;iv<=sv;iv++){
+   const v=iv/sv;
+   if(onNetwork(x+u*w*c/2+v*d*s/2,z-u*w*s/2+v*d*c/2,-margin))return false;
+  }
+ }
  return true;
 }
 function populateNetwork(){
  const mainJunctions=ROAD_NETWORK.junctions.filter(j=>j.at[0]===0);
  const nearOpening=(x,z)=>mainJunctions.some(j=>Math.hypot(x-j.at[0],z-j.at[1])<j.radius+6);
- COLONY.buildings=COLONY.buildings.filter(b=>!nearOpening(b.x,b.z)&&
+ const openMainAccess=FEATURES.oldColonyThroughRoad&&FEATURES.districts&&DISTRICT_ENABLED.main!==false;
+ COLONY.buildings=COLONY.buildings.filter(b=>!(openMainAccess&&b.blocksMainAccess)&&!nearOpening(b.x,b.z)&&
   (b.z<8||footprintClear(b.x,b.z,b.width,b.depth,0)));
  L.cars=L.cars.filter(p=>!nearOpening(p.x,p.z));
  L.trees=L.trees.filter(p=>!nearOpening(p[0],p[1]));
@@ -584,7 +648,7 @@ function buildParkRamp(r){
 function house(building){
  const {x,z,height:h,wall,gate,cladding,whiteBase,endFacing}=building;
  const w=endFacing?building.depth:building.width,d=endFacing?building.width:building.depth;
- const first=world.length,side=building.front??(endFacing?1:-Math.sign(x)),face=x+side*w/2;
+ const parts=gameState.group,first=parts.length,side=building.front??(endFacing?1:-Math.sign(x)),face=x+side*w/2;
  const trim='#eee3cf',metal='#454242';
  box(wall,x,h/2,z,w,h,d);
  box(trim,x,h,z,w+.16,.25,d+.18);
@@ -629,7 +693,11 @@ function house(building){
   box('#a69e8e',face+side*.1,1.67,pz-.43,.22,.48,.33);
   box('#687474',face+side*.23,1.72,pz-.43,.025,.16,.21);
  }
- if(endFacing||building.angle||building.y)turnParts(first,x,z,endFacing?-Math.PI/2:building.angle||0,building.y||0);
+ if(endFacing||building.angle||building.y)turnParts(first,x,z,endFacing?-Math.PI/2:building.angle||0,building.y||0,parts);
+}
+function addHouseParts(building,parts){
+ const previous=gameState.group;gameState.group=parts;
+ try{house(building);}finally{gameState.group=previous;}
 }
 const awning=L.canopy;
 const carWidth=1.73,carLength=3.95;
@@ -656,7 +724,17 @@ function gate(g,targetActor=null){
 const speedBreakerList=[];
 const raceGates=[];
 // Moving models share the same primitive descriptions in both renderers.
-const sceneryCells=new Map();
+const sceneryCells=new Map(),houseCells=new Map();
+const districtCells=new Map(),emptyDistrictCell={props:emptyCell,solids:emptyCell,railway:null};
+export function districtCell(key){
+ if(!FEATURES.districts||osmLoaded)return emptyDistrictCell;
+ let cell=districtCells.get(key);
+ if(cell)return cell;
+ cell=makeDistrictCell(cellColumn(key),cellRow(key),cellSize,districtRoadIndex.get(key)||emptyCell,footprintClear);
+ districtCells.set(key,cell);
+ if(districtCells.size>WORLD.stream.recipeCells)districtCells.delete(districtCells.keys().next().value);
+ return cell;
+}
 const OPEN_WORLD={
  park:PALWAL_PARK,
  field:{x:150,z:465,w:64,d:54},
@@ -772,7 +850,7 @@ function populateOpenWorld(){
  // 4. Seeded trees & bushes across open terrain
  let tCount=0,bCount=0;
  for(let i=0;i<620;i++){
-  const ang=rand()*TAU,dist=36+rand()*(WORLD.softBoundaryStart-52);
+  const ang=rand()*TAU,dist=36+rand()*(WORLD.originalRadius-112);
   const x=WORLD.center[0]+Math.cos(ang)*dist,z=WORLD.center[1]+Math.sin(ang)*dist;
   if(!spotClear(x,z,3.4))continue;
   if(Math.abs(x-pk.x)<pk.w/2+4&&Math.abs(z-pk.z)<pk.d/2+4)continue;
@@ -841,7 +919,8 @@ function buildWorldActors(){
  }
 }
 function rebuildSceneryCells(){
- sceneryCells.clear();
+ sceneryCells.clear();houseCells.clear();
+ if(FEATURES.streamedWorld)for(const building of COLONY.buildings)addToCell(houseCells,cellAt(building.x,building.z),building);
  for(const p of world)addToCell(sceneryCells,cellAt(p.x,p.z),p);
  for(const z0 of WORLD_ZONES){
   if(onNetwork(z0.x,z0.z,-2))continue;
@@ -850,6 +929,7 @@ function rebuildSceneryCells(){
  }
 }
 const actors=[];
+let updateRailwayShuttle;
 function actor(kind,parts=[],opacity=1){
  const a={kind,parts,opacity,x:0,y:0,z:0,yaw:0,pitch:0,roll:0,pivot:0,visible:true};
  actors.push(a);return a;
@@ -861,6 +941,12 @@ function makePool(kind,count,color,shape,w,h,d,opacity=1){
  });
 }
 function buildEffectsAndResidents(){
+ if(DISTRICT_ENABLED.rail!==false){
+  updateRailwayShuttle=buildRailwayShuttle(kind=>{
+   const car=actor('railway-'+kind);gameState.group=car.parts;return car;
+  },box,part);
+  updateRailwayShuttle?.(0,districtsAvailable());
+ }
  dust=makePool('dust',FEATURES.particles?FX.maxDust:0,'#b2a58d','leaf',.22,.14,.21);
  grassPool=makePool('grassPart',FEATURES.particles?12:0,'#6d9142','leaf',.2,.13,.2);
  mudPool=makePool('mudPart',FEATURES.particles?10:0,'#5a4834','leaf',.24,.15,.24,.85);
@@ -975,12 +1061,18 @@ function buildLandmarkGates(){
 }
 const stationRings=[],activityStartRings=[],powerCutLanterns=[];
 const fuelPumps=[],fuelPumpSolids=[];
+const districtStation={...DISTRICTS.station,expanded:true};
+const proceduralStations=[...ECONOMY.stations,districtStation];
+const proceduralPumps=[...ECONOMY.pumps,DISTRICTS.pump];
+const districtSchool=DISTRICTS.areas.find(area=>area.id==='school');
+export const districtsAvailable=()=>FEATURES.districts&&!osmLoaded;
+export const worldStations=()=>districtsAvailable()?proceduralStations:ECONOMY.stations;
 let activityTargetRing=null;
 function buildServiceMarkers(){
  {
   gameState.group=world;
   if(FEATURES.economy){
-   for(const st of ECONOMY.stations){
+   for(const st of worldStations()){
     const gy=roadHeight(st.x,st.z);
      {
      const col=st.kind==='repair'?'#3b729c':'#437a57';
@@ -1286,6 +1378,7 @@ function nearRiders(x,z,radius,px=playerX(),pz=playerZ(),split=isTwoPlayer()){
 }
 function updateExtras(dt){
  gameState.laneTime+=dt;gameState.notice=Math.max(0,gameState.notice-dt);
+ updateRailwayShuttle?.(gameState.laneTime,districtsAvailable());
  advanceLaneLife(dt);
  const px=playerX(),pz=playerZ(),split=isTwoPlayer(),activationRange=ROAD_NETWORK.drawDistance;
  let visibleResidents=0;
@@ -1555,8 +1648,12 @@ let osmLoaded=false;
 function applyOsmWorld(osm){
  if(!osm||!Array.isArray(osm.roads)||!osm.roads.length)return false;
  osmLoaded=true;parkBuilt=false;
+ districtCells.clear();
+ for(const {st,actor} of stationRings)if(st.expanded)actor.visible=false;
+ for(let i=COLONY.ramps.length-1;i>=0;i--)if(DISTRICTS.stuntRamps.some(r=>r.x===COLONY.ramps[i].x&&r.z===COLONY.ramps[i].z))COLONY.ramps.splice(i,1);
+ for(let i=speedBreakerList.length-1;i>=0;i--)if(speedBreakerList[i].expanded)speedBreakerList.splice(i,1);
  cellSize=MAP_SOURCE.cellSize;
- roadIndex.clear();patchIndex.clear();roadFaces.clear();junctionPatches.length=0;
+ roadIndex.clear();gradeIndex.clear();districtRoadIndex.clear();patchIndex.clear();roadFaces.clear();junctionPatches.length=0;
  networkRoads.clear();junctionByPosition.clear();
  world.length=0;sceneryCells.clear();zoneIndex.clear();WORLD_ZONES.length=0;
  COLONY.buildings.length=0;L.trees.length=0;OPEN_WORLD.trees.length=0;L.boundary.length=0;L.cars.length=0;L.poles.length=0;
@@ -1605,7 +1702,7 @@ function applyOsmWorld(osm){
    cladding:n%7===0?'tiles':n%9===0?'stripes':null,compact:true,balcony:.55
   };
   COLONY.buildings.push(spec);
-  house(spec);
+  if(!FEATURES.streamedWorld)house(spec);
   if(n%3===0){
    const wx=spec.x+Math.cos(spec.angle)*(spec.width/2+1.1),wz=spec.z-Math.sin(spec.angle)*(spec.width/2+1.1);
    if(!onNetwork(wx,wz,0))L.boundary.push({x:wx,z:wz,length:Math.min(8,spec.depth*.7),height:1.4,color:'#b5a495',network:true,angle:spec.angle,y:0});
@@ -1641,7 +1738,7 @@ function applyOsmWorld(osm){
  spawn[0]=sx;spawn[1]=sz;dest[0]=sx+Math.sin(hSpawn)*140;dest[1]=sz-Math.cos(hSpawn)*140;
  rebuildSceneryCells();rebuildObstacleGrid();rebuildMinimapPaths();
  const locEl=document.querySelector('.location');
- if(locEl)locEl.lastChild.textContent=' OPENSTREETMAP COLONY';
+ if(locEl)locEl.lastChild.replaceWith(document.createTextNode(' OPENSTREETMAP COLONY'));
  return true;
 }
 function fuelServiceEnabled(){return FEATURES.economy&&FEATURES.fuelService;}
@@ -1671,7 +1768,7 @@ function osmFuelSite(spec){
 function buildFuelPumps(){
  if(!fuelServiceEnabled()||fuelPumps.length)return;
  const oldGroup=gameState.group;gameState.group=world;
- for(const spec of ECONOMY.pumps){
+ for(const spec of districtsAvailable()?proceduralPumps:ECONOMY.pumps){
   const anchor=osmLoaded?osmFuelSite(spec):spec;
   if(!anchor)continue;
   const dx=anchor.bayX-anchor.x,dz=anchor.bayZ-anchor.z;
@@ -1710,6 +1807,35 @@ function buildFuelPumps(){
  }
  gameState.group=oldGroup;rebuildSceneryCells();rebuildObstacleGrid();
 }
+const _markerPool=[],_markerObs=[];
+let _markerObsCount=0,_markerObsDirty=true,_lastMarkerMode='';
+function refreshMarkerBlockers(){
+ _markerObsCount=0;_markerObsDirty=false;_lastMarkerMode=gameState.mode;
+ const hud=byId('hud');if(!hud||hud.hidden)return;
+ const nodes=hud.querySelectorAll('button,summary,.speed,.mapbox,.stunts,.top-left,.controls,.route');
+ for(let i=0;i<nodes.length;i++){
+  const el=nodes[i];
+  if(!el.getClientRects().length)continue;
+  const r=el.getBoundingClientRect();
+  let slot=_markerPool[_markerObsCount];
+  if(!slot){slot={left:0,top:0,right:0,bottom:0};_markerPool.push(slot);}
+  slot.left=r.left;slot.top=r.top;slot.right=r.right;slot.bottom=r.bottom;
+  _markerObs[_markerObsCount++]=slot;
+ }
+}
+function markerBlocked(screenX,screenY,absX,width,height){
+ const hw=42,hh=12;
+ if(screenX<hw||screenX>width-hw||screenY<18||screenY>height-hh)return true;
+ const ml=absX-hw,mr=absX+hw,mt=screenY-hh,mb=screenY+hh;
+ const kl=width*.3,kr=width*.7,kt=height*.275,kb=height*.725;
+ if(screenX+hw>kl&&screenX-hw<kr&&mb>kt&&mt<kb)return true;
+ if(_markerObsDirty||_lastMarkerMode!==gameState.mode)refreshMarkerBlockers();
+ for(let i=0;i<_markerObsCount;i++){
+  const b=_markerObs[i];
+  if(ml<b.right&&mr>b.left&&mt<b.bottom&&mb>b.top)return true;
+ }
+ return false;
+}
 function positionFuelMarkers(c,fov,x,width,height,slot){
  if(!fuelPumps.length)return;
  const dx=c.tx-c.x,dz=c.tz-c.z,planar=Math.hypot(dx,dz)||1;
@@ -1720,8 +1846,9 @@ function positionFuelMarkers(c,fov,x,width,height,slot){
   const forward=a*sx+d*sz,depth=forward*cp+b*sp;
   const u=-a*sz+d*sx,v=b*cp-forward*sp;
   const screenX=width/2+(u*cr+v*sr)*focal/depth,screenY=height/2-(v*cr-u*sr)*focal/depth;
-  el.hidden=depth<.1||Math.hypot(a,d)>ECONOMY.markerRange||screenX<0||screenX>width||screenY<18||screenY>height;
-  if(!el.hidden){el.style.left=(x+screenX)+'px';el.style.top=screenY+'px';}
+  const absX=x+screenX;
+  el.hidden=depth<.1||Math.hypot(a,d)>ECONOMY.markerRange||markerBlocked(screenX,screenY,absX,width,height);
+  if(!el.hidden){el.style.left=absX+'px';el.style.top=screenY+'px';}
   if(slot===1&&!isTwoPlayer())p.markers[2].hidden=true;
  }
 }
@@ -1735,7 +1862,32 @@ function playerBlockId(){
 function inPowerCutNow(){
  return FEATURES.livingWorld&&activePowerCutBlock>=0&&playerBlockId()===activePowerCutBlock;
 }
+ let lastDistrictId='old',districtBannerTimer=0;
+export function showDistrictBanner(area){
+ if(!FEATURES.districtBanner||!area||!districtsAvailable())return;
+ const el=byId('districtBanner');if(!el)return;
+ lastDistrictId=area.id;
+ el.textContent=tr(area.name);
+ el.hidden=false;
+ if(districtBannerTimer)clearTimeout(districtBannerTimer);
+ districtBannerTimer=setTimeout(()=>{el.hidden=true;districtBannerTimer=0;},2400);
+}
+function updateDistrictBanner(){
+ if(!FEATURES.districtBanner||!districtsAvailable()){
+  const el=byId('districtBanner');if(el)el.hidden=true;
+  return;
+ }
+ const px=playerX(),pz=playerZ(),maxR=DISTRICTS.street.span+14;
+ let hit=null,best=Infinity;
+ for(const area of DISTRICTS.areas){
+  const d=Math.hypot(px-area.at[0],pz-area.at[1]);
+  if(d<=maxR&&d<best){best=d;hit=area;}
+ }
+ if(hit&&hit.id!==lastDistrictId)showDistrictBanner(hit);
+}
 function setupFuelAndActivities(){
+ _markerObsDirty=true;
+ window.addEventListener('resize',()=>{_markerObsDirty=true;});
  fuelStates=[null,...[1,2].map(slot=>{
   const panel=byId('fuelService'+slot);
   return {panel,arrow:panel.querySelector('b'),text:panel.querySelector('span'),bar:panel.querySelector('progress'),
@@ -1993,6 +2145,7 @@ function updateEconomy(dt){
  nearbyStation=null;
  for(let i=0;i<stationRings.length;i++){
   const {st,actor:a}=stationRings[i];
+  if(st.expanded&&!districtsAvailable())continue;
   const d=Math.hypot(px-st.x,pz-st.z);
   a.yaw+=dt*1.2;
   if(d<=ECONOMY.shopTriggerRadius)nearbyStation=st;
@@ -2092,8 +2245,9 @@ function updateLivingWorld(dt){
   if(inCut){lHud.textContent='Night power cut · Block '+(activePowerCutBlock+1)+' (generators active)';lHud.hidden=false;}
   else lHud.hidden=true;
  }
- const zone=LIVING_WORLD.schoolZone,pz=playerZ(),kmh=gameState.walking?0:Math.abs(gameState.velocity)*3.6;
- const inside=pz>=zone.minZ&&pz<=zone.maxZ;
+ const zone=LIVING_WORLD.schoolZone,px=playerX(),pz=playerZ(),kmh=gameState.walking?0:Math.abs(gameState.velocity)*3.6;
+ const inside=(Math.abs(px)<=zone.legacyHalfWidth&&pz>=zone.minZ&&pz<=zone.maxZ)||
+  (districtsAvailable()&&Math.abs(px-districtSchool.at[0])<=zone.districtHalfWidth&&Math.abs(pz-districtSchool.at[1])<=zone.districtHalfLength);
  if(FEATURES.notifications){
   if(inside&&!schoolInside)notify('schoolEntry','School zone - please slow down','warning');
   setSchoolNotification(inside,zone.limitKmh,kmh>=zone.dangerKmh?'danger':kmh>zone.limitKmh?'warning':'info');
@@ -2104,17 +2258,18 @@ function updateLivingWorld(dt){
   effect('whistle');
   if(!FEATURES.notifications)showToast('School Zone! Slow down ('+zone.limitKmh+' km/h)',2.2);
  }
+ updateDistrictBanner();
 }
 export {
- L, OPEN_WORLD, TAU, activeActivity, activityTargetRing, actor, actors, addToCell,
+ L, OPEN_WORLD, TAU, activeActivity, activityTargetRing, actor, actors, addHouseParts, addToCell,
  advanceLaneLife, advanceLight, advanceTrails, advanceWeather, applyOsmWorld,
  beginWalkCameraBlend, bike, blendColor, box, buildEffectsAndResidents, buildFuelPumps,
  buildLandmarkGates, buildServiceMarkers, buildStreet, buildWorldActors, byId,
  callFuelDelivery, cameraMode, cancelActivity, carLength, carWidth, cellAt, cellKey, cellSize,
- cellX, clamp, closeStationShop, coins, cycleDay, cycleFestival, cycleView, cycleWeather, cyl,
+ cellColumn, cellRow, cellX, clamp, closeStationShop, coins, cycleDay, cycleFestival, cycleView, cycleWeather, cyl,
  dust, effectPools, effectiveLight, emitTrail, emptyCell, enterPhoto, exitPhoto, extendColony,
  fogAmount, follow, fuelKeyDown, fuelPumpSolids, fuelPumps, fuelServiceEnabled, fuelStates,
- handleContextAction, helmetView, inPalwalPark, inPowerCutNow, indexArea, junctionPatches,
+ handleContextAction, helmetView, houseCells, inPalwalPark, inPowerCutNow, indexArea, junctionPatches,
  keepCameraClear, leaf, lifeActors, light, marks, mix, nearRiders, networkRoads, orbitCamera,
  paintSky, parkBuilt, parkGroundWarnings, parkGroundY, parkRampMesh, parkRampProfile,
  parkSolids, parkedVehicleGround, pavingY, poseHeight, positionFuelMarkers, powerCutLanterns,

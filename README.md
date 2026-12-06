@@ -100,6 +100,8 @@ npm run dev
 
 Open the URL Vite prints. `index.html` and `controller.html` are separate entries. Game modules live in `src/`, and files in `public/` keep their existing URLs.
 
+**Report glitch → Save** archives a capture in [glitch-reports/](glitch-reports/README.md) when the game runs locally with `npm run dev`. Hosted captures can be exported and imported into the same folder.
+
 ```bash
 npm run build
 npm run preview
@@ -226,9 +228,10 @@ Cropped surface patches (`crops` in `src/render.js`: `photo1.jpg`, `photo3.jpg`,
 
 You can generate `public/data/colony.json` for your real street or town using the dependency-free downloader in `tools/fetch-osm.js`:
 
-1. Edit `CENTER_LAT` and `CENTER_LON` (and optional `RADIUS_M = 400`) at the top of `tools/fetch-osm.js`.
-2. Run `node tools/fetch-osm.js`.
-3. Open the game with `?map=osm` or switch **Map source** to `OpenStreetMap (colony.json)` in Settings (or set `MAP_SOURCE.mode = 'osm'` in `src/config.js`).
+1. Run `npm run fetch:osm -- --lat=28.1487 --lon=77.3320 --radius=400` with your coordinates. The radius can be up to 1,500 metres. Add `--dry-run` to inspect the query without contacting Overpass or writing a file.
+2. Open the game with `?map=osm` or switch **Map source** to `OpenStreetMap (colony.json)` in Settings. The game reads the local JSON and uses the procedural districts if the file is missing or invalid.
+
+To preview the procedural districts, open **Menu → Teleport** in a development build. In a production build, enable **District teleport** under **Developer** in Settings first. Press **F3** for frame rate, draw calls, triangles and chunk loading stats.
 
 Map data © OpenStreetMap contributors (ODbL).
 

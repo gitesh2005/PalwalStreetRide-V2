@@ -7,6 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "fetch:osm": "node tools/fetch-osm.js",
+    "apply-glitches": "node tools/apply-glitches.js",
+    "glitches": "node tools/glitch-report-store.js",
     "test": "npm run build && node --test tests/ice.test.js tests/game.test.js"
   },
   "dependencies": {

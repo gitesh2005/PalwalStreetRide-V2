@@ -324,7 +324,7 @@ function vehicleFootprint(x,z,vx,vz,yaw,spec,margin){
  return Math.abs(dx*cos-dz*sin)<spec.halfW+margin&&Math.abs(dx*sin+dz*cos)<spec.halfD+margin;
 }
 function walkSpotClear(x,z){
- return legalWalk(x,z)&&(!isTwoPlayer()||!vehicleFootprint(x,z,p2.x,p2.z,p2.heading,activeVehicleSpec(p2),WALK.clearance));
+ return legalWalk(x,z,gameState.walking?gameState.walkZ:undefined)&&(!isTwoPlayer()||!vehicleFootprint(x,z,p2.x,p2.z,p2.heading,activeVehicleSpec(p2),WALK.clearance));
 }
 function walkCameraBlocked(x,y,z){
  if(obstacleAt(x,z,y,.32,.3,.35))return true;

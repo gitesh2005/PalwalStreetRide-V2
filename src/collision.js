@@ -2,8 +2,8 @@ import {
  effect,
 } from './audio.js';
 import {
- COLLISION, COLONY, FEATURES, LANE_HALF, MAP_SOURCE, PALWAL_PARK, PERSONAL, PHONE_CONTROLLER,
- STUNT_PARK, settings,
+ COLLISION, COLONY, FEATURES, LANE_HALF, MAP_SOURCE, PALWAL_PARK, PERSONAL, PHONE_CONTROLLER, RAILWAY,
+ STUNT_PARK, WORLD, settings,
 } from './config.js';
 import {
  clearInput,
@@ -25,27 +25,33 @@ import {
  activeVehicleSpec, worldVehicles,
 } from './vehicles.js';
 import {
- L, OPEN_WORLD, TAU, byId, carLength, carWidth, cellAt, cellKey, cellSize, cellX, clamp,
+ L, OPEN_WORLD, TAU, byId, carLength, carWidth, cellAt, cellColumn, cellKey, cellRow, cellSize, cellX, clamp, districtCell,
  emptyCell, follow, fuelPumpSolids, inPalwalPark, indexArea, mix, networkRoads, parkBuilt,
  parkGroundY, parkRampProfile, parkSolids, radians, roadHeight,
 } from './world.js';
 import { gameState } from './state.js';
+import { railwayCrossingClosed, railwayGatesEnabled } from './railway.js';
 
 let
  activeMapSource, _hitNorms;
 
-const obstacleIndex=new Map();
+const obstacleSource=new Map(),obstacleIndex=new Map();
 let obsQueryStamp=0;
 const _colRes={nx:0,nz:0,pen:0};
-function indexObstacle(x,z,w,d,angle,bottom,top,kind,radius=0){
+function makeObstacle(x,z,w,d,angle,bottom,top,kind,radius=0){
  const cos=Math.cos(angle||0),sin=Math.sin(angle||0),isCircle=radius>0;
- const obstacle={x,z,halfW:w/2,halfD:d/2,cos,sin,bottom,top,kind,radius,isCircle,_stamp:0};
- const extentX=(isCircle?radius:Math.abs(cos)*obstacle.halfW+Math.abs(sin)*obstacle.halfD)+.65;
- const extentZ=(isCircle?radius:Math.abs(sin)*obstacle.halfW+Math.abs(cos)*obstacle.halfD)+.65;
- indexArea(obstacleIndex,obstacle,x-extentX,z-extentZ,x+extentX,z+extentZ);
+ return {x,z,halfW:w/2,halfD:d/2,cos,sin,bottom,top,kind,radius,isCircle,_stamp:0,
+  extentX:(isCircle?radius:(Math.abs(cos)*w+Math.abs(sin)*d)/2)+.65,
+  extentZ:(isCircle?radius:(Math.abs(sin)*w+Math.abs(cos)*d)/2)+.65};
+}
+function indexObstacle(x,z,w,d,angle,bottom,top,kind,radius=0){
+ const obstacle=makeObstacle(x,z,w,d,angle,bottom,top,kind,radius);
+ const {extentX,extentZ}=obstacle;
+ indexArea(obstacleSource,obstacle,x-extentX,z-extentZ,x+extentX,z+extentZ);
+ return obstacle;
 }
 function rebuildObstacleGrid(){
- obstacleIndex.clear();
+ obstacleSource.clear();obstacleIndex.clear();
  for(const b of COLONY.buildings)indexObstacle(b.x,b.z,b.width,b.depth,b.angle,b.y||0,(b.y||0)+b.height,'house');
  for(const p of L.cars)indexObstacle(p.x,p.z,carWidth,carLength,p.angle,p.y||0,(p.y||0)+1.7,'car');
  for(const p of L.boundary)indexObstacle(p.x+(p.network?0:.08),p.z,p.network?.26:.16,p.length,p.angle,p.y||0,(p.y||0)+p.height,'wall');
@@ -56,10 +62,17 @@ function rebuildObstacleGrid(){
   indexObstacle(prop.x,prop.z,prop.w,prop.d,prop.ry,ground,prop.y+prop.h/2,'parkProp',radius);
  }
  for(const p of fuelPumpSolids)indexObstacle(p.x,p.z,p.w,p.d,p.ry,p.y-p.h/2,p.y+p.h/2,'pump');
- for(const p of fuelPumpSolids)indexObstacle(p.x,p.z,p.w,p.d,p.ry,p.y-p.h/2,p.y+p.h/2,'pump');
  for(const [x,z,y=0] of L.poles)indexObstacle(x,z,0,0,0,y,y+6.5,'pole',.18);
  if(FEATURES.signs)for(const sign of PERSONAL.signs){
   if(sign.arch)for(const side of [-1,1])indexObstacle(side*(LANE_HALF-.05),sign.z,0,0,0,0,sign.y,'gate',.14);
+ }
+ if(railwayGatesEnabled()){
+  const {crossingX,crossingZ,crossingHalfWidth,crossingHalfDepth,gate}=RAILWAY;
+  for(const side of [-1,1]){
+   const z=crossingZ+side*(crossingHalfDepth+gate.approachInset);
+   indexObstacle(crossingX,z,2*(crossingHalfWidth+gate.postInset),gate.colliderDepth,0,0,
+    gate.height+gate.armThickness/2,'gate').crossingSide=side;
+  }
  }
  if(FEATURES.stuntPark&&activeMapSource==='procedural'){
   const x=(STUNT_PARK.minX+STUNT_PARK.maxX)/2,w=STUNT_PARK.maxX-STUNT_PARK.minX,z=(STUNT_PARK.minZ+STUNT_PARK.maxZ)/2;
@@ -67,6 +80,35 @@ function rebuildObstacleGrid(){
   indexObstacle(x,STUNT_PARK.maxZ+.15,w,.3,0,0,2.2,'wall');
   indexObstacle(STUNT_PARK.maxX+.15,z,.3,STUNT_PARK.maxZ-STUNT_PARK.minZ,0,0,2.2,'wall');
  }
+}
+function obstaclesInCell(key){
+ if(!FEATURES.streamedWorld)return obstacleSource.get(key)||emptyCell;
+ let obstacles=obstacleIndex.get(key);
+ if(obstacles)return obstacles;
+ const legacy=obstacleSource.get(key)||emptyCell;
+ obstacles=legacy;
+ if(FEATURES.districts){
+  const cx=cellColumn(key),cz=cellRow(key),left=(cx-.5)*cellSize,top=cz*cellSize;
+  for(let x=cx-1;x<=cx+1;x++)for(let z=cz-1;z<=cz+1;z++){
+   for(const spec of districtCell(cellKey(x,z)).solids){
+    const radius=Math.hypot(spec.w,spec.d)/2+.65;
+    if(spec.x+radius<left||spec.x-radius>left+cellSize||spec.z+radius<top||spec.z-radius>top+cellSize)continue;
+    const obstacle=spec.collider??(spec.collider=makeObstacle(spec.x,spec.z,spec.w,spec.d,spec.angle,spec.bottom,spec.top,'district'));
+    if(obstacle.x+obstacle.extentX<left||obstacle.x-obstacle.extentX>left+cellSize||obstacle.z+obstacle.extentZ<top||obstacle.z-obstacle.extentZ>top+cellSize)continue;
+    if(obstacles===legacy)obstacles=legacy.slice();
+    obstacles.push(obstacle);
+   }
+  }
+ }
+ obstacleIndex.set(key,obstacles);
+ if(obstacleIndex.size>WORLD.stream.collisionCells)obstacleIndex.delete(obstacleIndex.keys().next().value);
+ return obstacles;
+}
+export function prepareVehicleCells(x,z){
+ if(!FEATURES.streamedWorld||!Number.isFinite(x)||!Number.isFinite(z))return;
+ const r=WORLD.stream.vehicleRadius;
+ for(let cx=cellX(x-r);cx<=cellX(x+r);cx++)for(let cz=Math.floor((z-r)/cellSize);cz<=Math.floor((z+r)/cellSize);cz++)
+  obstaclesInCell(cellKey(cx,cz));
 }
 function setupCollision(){
  activeMapSource=(()=>{
@@ -79,9 +121,13 @@ function setupCollision(){
 }
 const _vehObs={x:0,z:0,halfW:0,halfD:0,cos:1,sin:0,isCircle:false,kind:'car'};
 const _vehColOffsets=[0,0,0];
-function obstacleAt(x,z,y,margin,carMargin=margin,treeRadius=.43){
- for(const o of obstacleIndex.get(cellAt(x,z))||emptyCell){
-  if(o.top-o.bottom<=.25)continue;
+function crossingGatePassable(obstacle,fromZ,toZ){
+ const side=obstacle.crossingSide;
+ return side&&(!railwayCrossingClosed||(fromZ-obstacle.z)*side<0||(toZ-fromZ)*side>0);
+}
+function obstacleAt(x,z,y,margin,carMargin=margin,treeRadius=.43,fromZ){
+ for(const o of obstaclesInCell(cellAt(x,z))){
+  if(o.top-o.bottom<=.25||crossingGatePassable(o,fromZ,z))continue;
   if(y!==null&&(y<o.bottom-.2||y>o.top+.2))continue;
   const dx=x-o.x,dz=z-o.z;
   if(o.isCircle){const r=o.kind==='tree'?treeRadius:o.radius+margin*.5;if(dx*dx+dz*dz<r*r)return true;continue;}
@@ -97,7 +143,7 @@ function obstacleAt(x,z,y,margin,carMargin=margin,treeRadius=.43){
  }
  return false;
 }
-function resolveCircleObstacle(cx,cz,cr,o,out){
+function resolveCircleObstacle(cx,cz,cr,o,out,refX=cx,refZ=cz){
  const dx=cx-o.x,dz=cz-o.z;
  if(o.isCircle){
   const sumR=cr+o.radius,dSq=dx*dx+dz*dz;
@@ -110,8 +156,14 @@ function resolveCircleObstacle(cx,cz,cr,o,out){
  const cu=clamp(u,-o.halfW,o.halfW),cv=clamp(v,-o.halfD,o.halfD);
  const du=u-cu,dv=v-cv,dSq=du*du+dv*dv;
  if(dSq>=cr*cr)return false;
+ const rdx=refX-o.x,rdz=refZ-o.z;
+ const ru=rdx*o.cos-rdz*o.sin,rv=rdx*o.sin+rdz*o.cos;
  let nu,nv,pen;
- if(dSq>1e-8){const d=Math.sqrt(dSq);pen=cr-d;nu=du/d;nv=dv/d;}
+ if(Math.abs(rv)<o.halfD&&Math.abs(ru)>.01&&u*ru<0){
+  nu=ru>=0?1:-1;nv=0;pen=o.halfW+cr-u*nu;
+ }else if(Math.abs(ru)<o.halfW&&Math.abs(rv)>.01&&v*rv<0){
+  nu=0;nv=rv>=0?1:-1;pen=o.halfD+cr-v*nv;
+ }else if(dSq>1e-8){const d=Math.sqrt(dSq);pen=cr-d;nu=du/d;nv=dv/d;}
  else{
   const pw=o.halfW-Math.abs(u),pd=o.halfD-Math.abs(v);
   if(pw<pd){nu=u>=0?1:-1;nv=0;pen=pw+cr;}
@@ -120,10 +172,11 @@ function resolveCircleObstacle(cx,cz,cr,o,out){
  out.nx=nu*o.cos+nv*o.sin;out.nz=-nu*o.sin+nv*o.cos;out.pen=pen;
  return true;
 }
-function clearRoadPosition(x,z,roadMargin,carMargin,treeRadius,buildingMargin){
- return !obstacleAt(x,z,null,buildingMargin,carMargin,treeRadius);
+function clearRoadPosition(x,z,roadMargin,carMargin,treeRadius,buildingMargin,fromZ){
+ const ground=FEATURES.districts?roadHeight(x,z):0;
+ return !obstacleAt(x,z,ground>.35?ground+.45:null,buildingMargin,carMargin,treeRadius,fromZ);
 }
-function legalWalk(x,z){return clearRoadPosition(x,z,.45,.32,.42,.35);}
+function legalWalk(x,z,fromZ){return clearRoadPosition(x,z,.45,.32,.42,.35,fromZ);}
 const bikeCollisionOffsets=[-.72,0,.72];
 function legal(x,z,angle){
  const sin=Math.sin(angle),cos=Math.cos(angle);
@@ -135,11 +188,19 @@ function triggerUnstuckFlash(){
  const hud=byId('hud');if(!hud)return;
  hud.classList.add('unstuck-flash');setTimeout(()=>hud.classList.remove('unstuck-flash'),240);
 }
-function findNearestFreeSpot(x,z,angle,minR,maxR,stepR){
+function clearSegment(x1,z1,x2,z2){
+ const steps=Math.max(4,Math.ceil(Math.hypot(x2-x1,z2-z1)/.45));
+ for(let i=1;i<steps;i++){
+  const t=i/steps;
+  if(!clearRoadPosition(x1+(x2-x1)*t,z1+(z2-z1)*t,.35,.36,.51,.4))return false;
+ }
+ return true;
+}
+function findNearestFreeSpot(x,z,angle,minR,maxR,stepR,requireClear=false){
  for(let r=minR;r<=maxR;r+=stepR){
   for(let k=0;k<12;k++){
    const a=k*TAU/12,tx=x+Math.cos(a)*r,tz=z+Math.sin(a)*r;
-   if(legal(tx,tz,angle))return [tx,tz];
+   if(legal(tx,tz,angle)&&(!requireClear||clearSegment(x,z,tx,tz)))return [tx,tz];
   }
  }
  return null;
@@ -202,14 +263,14 @@ function parkWalkHeight(x,z){
  return ramp?.park?ground+rampHeightAt(ramp,x,z):ground;
 }
 function groundPitch(s){
- if(!FEATURES.slopes)return 0;
+ if(!FEATURES.slopes&&!FEATURES.districts)return 0;
  const dx=Math.sin(s.heading),dz=-Math.cos(s.heading);
  return Math.atan2(roadHeight(s.x+dx,s.z+dz)-roadHeight(s.x-dx,s.z-dz),2);
 }
 function setupRampCollision(){
  _hitNorms=Array.from({length:8},()=>({nx:0,nz:0}));
 }
-function resolveBikeObstacles(s,angle,travel,bikeY,dt=.016){
+function resolveBikeObstacles(s,angle,travel,bikeY,dt=.016,refX=s.x,refZ=s.z){
  const sinH=Math.sin(angle),cosH=Math.cos(angle);
  const bikeBot=bikeY-.15,bikeTop=bikeY+1.45;
  const vSpec=activeVehicleSpec(s),span=vSpec.halfD*.72,baseRad=vSpec.colRad||.40;
@@ -222,15 +283,14 @@ function resolveBikeObstacles(s,angle,travel,bikeY,dt=.016){
    const cMinX=cellX(px-baseRad-.35),cMaxX=cellX(px+baseRad+.35),cMinZ=Math.floor((pz-baseRad-.35)/cellSize),cMaxZ=Math.floor((pz+baseRad+.35)/cellSize);
    obsQueryStamp++;
    for(let cx=cMinX;cx<=cMaxX;cx++)for(let cz=cMinZ;cz<=cMaxZ;cz++){
-    const list=obstacleIndex.get(cellKey(cx,cz));
-    if(!list)continue;
+    const list=obstaclesInCell(cellKey(cx,cz));
     for(let li=0;li<list.length;li++){
      const o=list[li];
      if(o._stamp===obsQueryStamp)continue;
      o._stamp=obsQueryStamp;
-     if(o.top-o.bottom<=.25||bikeTop<o.bottom||bikeBot>o.top)continue;
+     if(o.top-o.bottom<=.25||bikeTop<o.bottom||bikeBot>o.top||crossingGatePassable(o,refZ,s.z))continue;
      const rad=Math.max(baseRad,o.kind==='car'?.36:o.kind==='pole'?.32:.40);
-     if(!resolveCircleObstacle(px,pz,rad,o,_colRes))continue;
+     if(!resolveCircleObstacle(px,pz,rad,o,_colRes,refX,refZ))continue;
      const push=_colRes.pen+.006;
      s.x+=_colRes.nx*push;s.z+=_colRes.nz*push;
      any=true;hitCount++;
@@ -245,7 +305,7 @@ function resolveBikeObstacles(s,angle,travel,bikeY,dt=.016){
     if(!v.visible||v.occupied)continue;
     _vehObs.x=v.x;_vehObs.z=v.z;_vehObs.halfW=v.spec.halfW;_vehObs.halfD=v.spec.halfD;
     _vehObs.cos=Math.cos(v.heading||0);_vehObs.sin=Math.sin(v.heading||0);
-    if(!resolveCircleObstacle(px,pz,baseRad,_vehObs,_colRes))continue;
+    if(!resolveCircleObstacle(px,pz,baseRad,_vehObs,_colRes,refX,refZ))continue;
     const push=_colRes.pen+.006;
     s.x+=_colRes.nx*push;s.z+=_colRes.nz*push;
     any=true;hitCount++;

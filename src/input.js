@@ -5,6 +5,9 @@ import {
  resetToRoad,
 } from './collision.js';
 import {
+ captureGlitch,
+} from './glitch-reporter.js';
+import {
  CAMERA, TOUCH, FEATURES, GAMEPAD, ONLINE_ROAM, PHONE_CONTROLLER, VEHICLES, settings,
 } from './config.js';
 import {
@@ -265,6 +268,9 @@ function bindControls(){
   if(!e.repeat&&e.code==='F2'){e.preventDefault();toggleDebugBox();return;}
   if(!e.repeat&&e.code==='F3'){
    e.preventDefault();const stats=byId('perfStats');stats.hidden=!stats.hidden;updatePerfStats();return;
+  }
+  if(!e.repeat&&e.code==='F7'&&FEATURES.glitchReporter&&settings.developerGlitchReport&&['ride','pause','photo'].includes(gameState.mode)){
+   e.preventDefault();captureGlitch();return;
   }
   if(!byId('settingsScreen').hidden){
    if(e.code==='Escape'){e.preventDefault();if(gameState.rebindKey){gameState.rebindKey='';renderKeySettings();}else closeSettings();}

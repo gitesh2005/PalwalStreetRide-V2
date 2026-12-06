@@ -54,8 +54,12 @@ import { setupPhoneExperience } from './phone.js';
 import { setupPhoneUI } from './phone-ui.js';
 import { setupNotifications } from './notifications.js';
 import { setupInstall } from './install.js';
+import { setupTeleport, syncTeleportControl } from './teleport.js';
+import { setupGlitchReporter, syncGlitchControl } from './glitch-reporter.js';
 
 function initGameWorld(){
+ syncTeleportControl();
+ syncGlitchControl();
  refreshLanguage();applyQualityPreset(byId('qualitySelect').value);gameState.updateBikeMods();
  for(const slot of [1,2]){
   const input=byId('raceName'+slot);
@@ -106,6 +110,8 @@ function startGame(){
  setupCameraModes();
  setupNetworkPanels();
  setupRideControls();
+ setupTeleport();
+ setupGlitchReporter();
  setupPhotoInput();
  setupRideOptions();
  loadGarage();
